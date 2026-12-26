@@ -64,6 +64,21 @@ class Settings(BaseSettings):
     claim_max_answer_chars: int = Field(default=20_000, ge=100, le=100_000)
     claim_max_claims: int = Field(default=100, ge=1, le=500)
 
+    # Benchmark retrieval (Phase 4). Tavily is the approved default search provider.
+    search_provider: Literal["tavily"] = "tavily"
+    tavily_api_key: SecretStr | None = None
+    tavily_api_base_url: str = "https://api.tavily.com"
+    tavily_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    benchmark_default_timeout_seconds: float = Field(default=20.0, gt=0, le=60)
+    benchmark_large_source_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
+    benchmark_find_max_bytes: int = Field(default=65_536, ge=1_024, le=262_144)
+    benchmark_inspect_max_bytes: int = Field(default=65_536, ge=1_024, le=262_144)
+    benchmark_open_max_bytes: int = Field(default=262_144, ge=1_024, le=1_048_576)
+    benchmark_max_find_results: int = Field(default=10, ge=1, le=10)
+    benchmark_max_inspect_slices: int = Field(default=200, ge=1, le=200)
+    benchmark_max_slice_content_chars: int = Field(default=8_000, ge=200, le=100_000)
+    benchmark_account_allowed_domains: str = ".sites.hack.produck.dev"
+
     # CORS: comma-separated list of allowed browser origins.
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
 
@@ -148,6 +163,30 @@ class Settings(BaseSettings):
                 "LLM_MODEL must contain only letters, numbers, dots, dashes, or underscores"
             )
         return model
+
+    @field_validator("tavily_api_key", mode="before")
+    @classmethod
+    def normalize_tavily_api_key(cls, value: object) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else str(value)
+        raw = raw.strip()
+        if not raw:
+            return None
+        return SecretStr(raw)
+
+    @field_validator("tavily_api_base_url")
+    @classmethod
+    def validate_tavily_api_base_url(cls, value: str) -> str:
+        url = value.strip().rstrip("/")
+        if not url.lower().startswith("https://"):
+            raise ValueError("TAVILY_API_BASE_URL must use https://")
+        return url
+
+    @field_validator("benchmark_account_allowed_domains")
+    @classmethod
+    def normalize_benchmark_account_domains(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("cors_origins")
     @classmethod
