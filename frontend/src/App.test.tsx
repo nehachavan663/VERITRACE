@@ -59,7 +59,9 @@ describe('VERITRACE foundation workspace', () => {
     renderApp()
 
     expect(
-      screen.getByRole('heading', { name: /answers are easy\. evidence is the hard part\./i }),
+      screen.getByRole('heading', {
+        name: /don't just trust the answer\. trace the evidence\./i,
+      }),
     ).toBeInTheDocument()
     expect(screen.getByText('Verify an existing answer')).toBeInTheDocument()
     expect(screen.getByText('Research a new question')).toBeInTheDocument()
@@ -115,6 +117,19 @@ describe('VERITRACE foundation workspace', () => {
 
     expect(await screen.findByText('All systems operational')).toBeInTheDocument()
     expect(mockedLiveness).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens and closes the mobile navigation drawer', async () => {
+    const user = userEvent.setup()
+    mockedLiveness.mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+    renderApp()
+
+    await user.click(screen.getByRole('button', { name: /open navigation/i }))
+    expect(screen.getByRole('dialog', { name: /workspace navigation/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /close navigation/i }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('shows a not-found page with a way back', () => {
