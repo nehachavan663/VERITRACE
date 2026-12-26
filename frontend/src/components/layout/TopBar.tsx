@@ -1,6 +1,7 @@
 import { ArrowUpRight, BookOpenText, Menu } from 'lucide-react'
 import { useLocation } from 'react-router-dom'
 
+import { AuthControls } from '@/components/layout/AuthControls'
 import { Brand } from '@/components/layout/Brand'
 import { StatusPill } from '@/components/layout/StatusPill'
 import { API_DOCS_URL } from '@/lib/api'
@@ -10,9 +11,16 @@ interface TopBarProps {
   isNavOpen: boolean
 }
 
+const pageLabels: Record<string, string> = {
+  '/': 'Overview',
+  '/login': 'Sign in',
+  '/register': 'Create account',
+  '/workspace': 'Workspace',
+}
+
 export function TopBar({ onOpenNav, isNavOpen }: TopBarProps) {
   const { pathname } = useLocation()
-  const pageLabel = pathname === '/' ? 'Overview' : 'Not found'
+  const pageLabel = pageLabels[pathname] ?? 'Not found'
 
   return (
     <header className="sticky top-0 z-30 border-b border-ink/10 bg-paper/80 backdrop-blur-xl">
@@ -30,7 +38,8 @@ export function TopBar({ onOpenNav, isNavOpen }: TopBarProps) {
           </button>
 
           <div className="lg:hidden">
-            <Brand tone="dark" compact />
+            <Brand tone="dark" compact markOnly className="sm:hidden" />
+            <Brand tone="dark" compact className="hidden sm:flex" />
           </div>
 
           <p className="hidden items-center gap-2.5 text-[11px] font-bold uppercase tracking-[0.2em] text-ink-muted lg:flex">
@@ -45,14 +54,14 @@ export function TopBar({ onOpenNav, isNavOpen }: TopBarProps) {
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
           <StatusPill />
           <span className="hidden h-5 w-px bg-ink/10 sm:block" aria-hidden="true" />
           <a
             href={API_DOCS_URL}
             target="_blank"
             rel="noreferrer"
-            className="group hidden items-center gap-1.5 rounded-full border border-ink/10 bg-surface/70 px-3 py-1.5 text-[11px] font-semibold text-ink-muted transition-all duration-200 hover:border-ink/20 hover:bg-surface hover:text-ink sm:inline-flex"
+            className="group hidden items-center gap-1.5 rounded-full border border-ink/10 bg-surface/70 px-3 py-1.5 text-[11px] font-semibold text-ink-muted transition-all duration-200 hover:border-ink/20 hover:bg-surface hover:text-ink md:inline-flex"
           >
             <BookOpenText className="h-3.5 w-3.5" aria-hidden="true" />
             API docs
@@ -61,6 +70,8 @@ export function TopBar({ onOpenNav, isNavOpen }: TopBarProps) {
               aria-hidden="true"
             />
           </a>
+          <span className="hidden h-5 w-px bg-ink/10 sm:block" aria-hidden="true" />
+          <AuthControls />
         </div>
       </div>
       <div

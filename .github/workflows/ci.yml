@@ -31,6 +31,7 @@ jobs:
       ENVIRONMENT: test
       LOG_LEVEL: WARNING
       DATABASE_URL: postgresql+asyncpg://veritrace:veritrace@localhost:5432/veritrace
+      JWT_SECRET_KEY: veritrace-ci-test-only-jwt-secret-0123456789abcdef0123456789abcdef
       RUN_DB_TESTS: "1"
     defaults:
       run:

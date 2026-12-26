@@ -13,8 +13,9 @@ from app.core.logging import configure_logging, get_logger
 from app.db.session import dispose_engine
 
 DESCRIPTION = (
-    "VERITRACE is an evidence-based research and citation verification engine. "
-    "Phase 0 exposes service health; verification and research endpoints arrive in later phases."
+    "VERITRACE verifies whether citations in AI-generated answers actually support "
+    "their claims. Phase 1 exposes health and authentication endpoints; the shared "
+    "citation-verification engine arrives in later phases."
 )
 
 

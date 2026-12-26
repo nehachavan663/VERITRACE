@@ -62,3 +62,33 @@ def test_cors_origins_are_split_and_trimmed() -> None:
 def test_log_level_is_uppercased() -> None:
     settings = Settings(log_level="debug")
     assert settings.log_level == "DEBUG"
+
+
+@pytest.mark.parametrize("secret", ["", "too-short", "x" * 31])
+def test_jwt_secret_must_be_at_least_32_characters(secret: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret_key=secret)
+
+
+def test_jwt_secret_whitespace_is_trimmed() -> None:
+    settings = Settings(jwt_secret_key="  " + "s" * 32 + "  ")
+    assert settings.jwt_secret_key.get_secret_value() == "s" * 32
+
+
+def test_jwt_secret_is_not_in_repr() -> None:
+    secret = "super-secret-test-key-0123456789abcdef0123456789"
+    settings = Settings(jwt_secret_key=secret)
+    assert secret not in repr(settings)
+    assert secret not in str(settings)
+
+
+def test_invalid_jwt_algorithm_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(jwt_algorithm="none")
+
+
+def test_token_lifetimes_have_safe_bounds() -> None:
+    with pytest.raises(ValidationError):
+        Settings(access_token_expire_minutes=1)
+    with pytest.raises(ValidationError):
+        Settings(guest_session_expire_minutes=0)

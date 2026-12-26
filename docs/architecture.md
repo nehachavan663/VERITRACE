@@ -2,6 +2,8 @@
 
 This document records the approved technical direction and the guardrails that later
 phases must implement. It is a design reference, not a description of finished features.
+Phase 1 (database and authentication) is implemented; later-phase sections describe the
+required behavior for work that is still pending.
 
 ## Approved decisions
 
@@ -28,12 +30,36 @@ FastAPI API ──► Run orchestrator (background stages, persisted progress)
                  sources → chunks → claims → evidence → verdicts → report
         │
         ├──► Provider adapters (LLM, search, embeddings) chosen by environment variables
-        └──► PostgreSQL (users, runs, sources, claims, evidence, verdicts, reports)
+        └──► PostgreSQL (users, sessions; later runs, sources, claims, evidence, verdicts, reports)
 ```
+
+Product anchor: ProDuck Hackathon Problem Statement 2 — **“The link doesn't back the
+claim.”** Authentication and the workspace exist to protect and contextualize verification;
+they must never replace citation verification as the product's central capability.
 
 Mode 1 sends a user-supplied answer and URLs directly to the verification engine.
 Mode 2 first creates a cited draft, then feeds that draft and its collected sources into
 the same engine. Verification logic must never be forked per mode.
+
+## Authentication and session model (Phase 1)
+
+| Component | Implementation | Responsibility |
+|---|---|---|
+| `users` table | `app/models/user.py`, migration `0002_auth` | Registered accounts and guest identities. Unique lowercase email; guests have no email/password. Check constraints enforce the invariant. |
+| `user_sessions` table | `app/models/user_session.py`, migration `0002_auth` | Server-side session records with `expires_at` and nullable `revoked_at`; `user_id` FK cascades on delete. |
+| Password hashing | `app/core/security.py` (`pwdlib[argon2]`) | Argon2id hashes; unknown-email logins run a dummy verification to reduce timing-based account enumeration. |
+| Access tokens | `app/core/security.py` (PyJWT) | HS256 JWTs carrying `sub`, `sid`, `type="access"`, `iss="veritrace-api"`, `aud="veritrace-web"`, `iat`, `exp`. |
+| Request auth | `app/api/dependencies.py` | Validates signature and claims, loads the session row, and rejects expired or revoked sessions. Resolves the current user/session for route handlers. |
+| Auth service | `app/services/auth.py` | Registration, login, guest creation, session issuance, and revocation. Revocation uses PostgreSQL's clock so constraints remain valid under host clock drift. |
+| Auth API | `app/api/v1/endpoints/auth.py` | `register`, `login`, `guest`, `me`, `logout`. Duplicate email returns `409`; invalid credentials `401`; logout `204`. |
+| Client session | `frontend/src/auth/AuthProvider.tsx`, `lib/authStorage.ts` | Stores the bearer token in `sessionStorage` (per tab), restores via `/auth/me`, clears on sign-out, and exposes account state to route guards and navigation. |
+| Route protection | `frontend/src/components/auth/RouteGuards.tsx`, `App.tsx` | `/login` and `/register` redirect authenticated users; `/workspace` requires authentication and returns anonymous visitors to `/login` with their intended destination. |
+| Ownership checks | `app/api/dependencies.py` and future resource queries | Protected handlers derive the user from the verified session; later resources must scope every query by that user ID rather than trusting client-supplied ownership. |
+
+Session lifetimes default to 12 hours for registered accounts and 7 days for guest identities
+(configurable). Tokens are never persisted in PostgreSQL; revoking the session row
+invalidates an otherwise unexpired JWT on the next request. CORS is restricted to configured
+origins, auth logging records only IDs, and no password, hash, or token is logged.
 
 ## Verification rules
 
@@ -103,6 +129,7 @@ change for that migration.
   normalized by `app.core.config` to the `asyncpg` driver; `sslmode` is translated to
   `ssl` and unsupported `channel_binding` is dropped while TLS remains required.
 - Browser→API calls are governed by `CORS_ORIGINS`, which must include the exact Vercel
-  deployment origin.
+  deployment origin. `JWT_SECRET_KEY` must be set as a Render secret (`sync: false` in
+  `render.yaml`); rotate it to invalidate all outstanding tokens immediately.
 
 See the root `README.md` for setup, testing, and deployment steps.

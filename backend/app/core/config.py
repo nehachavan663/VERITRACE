@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "production"]
@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=10, ge=0, le=100)
     db_pool_timeout: int = Field(default=10, ge=1, le=60)
     db_connect_timeout: int = Field(default=5, ge=1, le=30)
+
+    # Authentication — provide secrets through environment variables, never source control.
+    jwt_secret_key: SecretStr
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
+    access_token_expire_minutes: int = Field(default=720, ge=5, le=43_200)
+    guest_session_expire_minutes: int = Field(default=10_080, ge=5, le=129_600)
 
     # CORS: comma-separated list of allowed browser origins.
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
@@ -86,6 +92,14 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_log_level(cls, value: str) -> str:
         return value.strip().upper()
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def validate_jwt_secret_key(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value().strip()
+        if len(secret) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters long")
+        return SecretStr(secret)
 
     @field_validator("cors_origins")
     @classmethod

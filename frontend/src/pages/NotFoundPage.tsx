@@ -31,8 +31,8 @@ export default function NotFoundPage() {
               This page hasn&apos;t been charted yet.
             </h1>
             <p className="mt-5 max-w-lg text-[15px] leading-7 text-ink-muted">
-              The address you followed does not exist in this workspace. The overview is the only
-              route live in the foundation build.
+              The address you followed does not exist in this workspace. Check the link, or head
+              back to the overview to keep tracing.
             </p>
             <Link
               to="/"

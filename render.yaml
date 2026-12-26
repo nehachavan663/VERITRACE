@@ -22,3 +22,11 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "720"
+      - key: GUEST_SESSION_EXPIRE_MINUTES
+        value: "10080"

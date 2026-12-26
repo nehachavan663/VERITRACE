@@ -1,5 +1,6 @@
 import axios from 'axios'
 
+import type { ApiErrorDetail, AuthCredentials, AuthResponse, AuthUser } from '@/types/auth'
 import type { LivenessResponse, ReadinessResponse } from '@/types/health'
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1'
@@ -36,5 +37,131 @@ export async function fetchReadiness(): Promise<ReadinessResponse> {
       }
     }
     throw error
+  }
+}
+
+/** A normalized API failure that is safe to show in the interface. */
+export class ApiRequestError extends Error {
+  readonly status: number | null
+  readonly code: string
+  readonly details: ApiErrorDetail[]
+
+  constructor(
+    message: string,
+    options: { status?: number | null; code?: string; details?: ApiErrorDetail[] } = {},
+  ) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.status = options.status ?? null
+    this.code = options.code ?? 'unknown_error'
+    this.details = options.details ?? []
+  }
+}
+
+interface ErrorEnvelope {
+  error?: {
+    code?: unknown
+    message?: unknown
+    details?: unknown
+  }
+}
+
+function parseDetails(raw: unknown): ApiErrorDetail[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item): ApiErrorDetail[] => {
+    if (
+      typeof item === 'object' &&
+      item !== null &&
+      'field' in item &&
+      'message' in item &&
+      typeof item.field === 'string' &&
+      typeof item.message === 'string'
+    ) {
+      const detail: ApiErrorDetail = { field: item.field, message: item.message }
+      if ('type' in item && typeof item.type === 'string') detail.type = item.type
+      return [detail]
+    }
+    return []
+  })
+}
+
+export function normalizeApiError(error: unknown): ApiRequestError {
+  if (error instanceof ApiRequestError) return error
+
+  if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      return new ApiRequestError('We could not reach the VERITRACE API.', {
+        code: 'network_error',
+      })
+    }
+
+    const status = error.response.status
+    const body = error.response.data as ErrorEnvelope | undefined
+    const envelope = body?.error
+    const message =
+      typeof envelope?.message === 'string' && envelope.message.trim()
+        ? envelope.message
+        : `Request failed with status ${status}.`
+    const code =
+      typeof envelope?.code === 'string' && envelope.code.trim() ? envelope.code : 'http_error'
+    return new ApiRequestError(message, {
+      status,
+      code,
+      details: parseDetails(envelope?.details),
+    })
+  }
+
+  return new ApiRequestError('An unexpected error occurred. Please try again.')
+}
+
+function bearerHeader(token: string): { Authorization: string } {
+  return { Authorization: `Bearer ${token}` }
+}
+
+export async function registerAccount(input: AuthCredentials): Promise<AuthResponse> {
+  try {
+    const { data } = await apiClient.post<AuthResponse>('/auth/register', input)
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function loginAccount(input: AuthCredentials): Promise<AuthResponse> {
+  try {
+    const { data } = await apiClient.post<AuthResponse>('/auth/login', input)
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function createGuestSession(): Promise<AuthResponse> {
+  try {
+    const { data } = await apiClient.post<AuthResponse>('/auth/guest')
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function fetchCurrentUser(token: string): Promise<AuthUser> {
+  try {
+    const { data } = await apiClient.get<AuthUser>('/auth/me', {
+      headers: bearerHeader(token),
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function logoutSession(token: string): Promise<void> {
+  try {
+    await apiClient.post('/auth/logout', undefined, {
+      headers: bearerHeader(token),
+    })
+  } catch (error) {
+    throw normalizeApiError(error)
   }
 }

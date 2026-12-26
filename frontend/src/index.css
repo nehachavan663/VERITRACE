@@ -51,6 +51,14 @@
     background: #bfe3d2;
     color: var(--color-ink-deep);
   }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus {
+    -webkit-text-fill-color: var(--color-ink);
+    box-shadow: 0 0 0 1000px #fbfaf5 inset;
+    transition: background-color 9999s ease-out 0s;
+  }
 }
 
 @layer utilities {

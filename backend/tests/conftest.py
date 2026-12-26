@@ -9,6 +9,10 @@ from collections.abc import Iterator
 
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
+os.environ.setdefault(
+    "JWT_SECRET_KEY",
+    "veritrace-test-only-jwt-secret-0123456789abcdef0123456789abcdef",
+)
 
 import pytest
 from fastapi import FastAPI

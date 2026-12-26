@@ -13,7 +13,9 @@ import {
 } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import type { LucideIcon } from 'lucide-react'
+import { Link } from 'react-router-dom'
 
+import { useAuth } from '@/auth/authContext'
 import { SystemStatusPanel } from '@/components/health/SystemStatusPanel'
 import { Reveal } from '@/components/motion/Reveal'
 
@@ -166,6 +168,10 @@ const traceSteps = [
 ] as const
 
 export default function LandingPage() {
+  const { status, user } = useAuth()
+  const isAuthenticated = status === 'authenticated' && user !== null
+  const workspacePath = isAuthenticated ? '/workspace' : '/login'
+
   return (
     <div className="relative overflow-hidden bg-paper-grain">
       <div
@@ -247,9 +253,19 @@ export default function LandingPage() {
               className="hero-rise mt-8 flex flex-wrap items-center gap-3"
               style={delayStyle(320)}
             >
+              <Link
+                to={workspacePath}
+                className="group inline-flex items-center gap-2 rounded-lg bg-ink px-4 py-2.5 text-[13px] font-bold text-[#f4f1e8] shadow-[0_16px_34px_-22px_rgba(13,31,23,0.9)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-brand-deep hover:shadow-[0_20px_38px_-20px_rgba(13,31,23,0.8)] active:translate-y-0"
+              >
+                {isAuthenticated ? 'Open your workspace' : 'Sign in to the workspace'}
+                <ArrowRight
+                  className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
+              </Link>
               <a
                 href="#modes"
-                className="group inline-flex items-center gap-2 rounded-lg bg-ink px-4 py-2.5 text-[13px] font-bold text-[#f4f1e8] shadow-[0_16px_34px_-22px_rgba(13,31,23,0.9)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-brand-deep hover:shadow-[0_20px_38px_-20px_rgba(13,31,23,0.8)] active:translate-y-0"
+                className="group inline-flex items-center gap-2 rounded-lg border border-ink/15 bg-surface/70 px-4 py-2.5 text-[13px] font-bold text-ink transition-all duration-200 hover:-translate-y-0.5 hover:border-ink/30 hover:bg-surface active:translate-y-0"
               >
                 See how a trace works
                 <ArrowDown
@@ -259,11 +275,11 @@ export default function LandingPage() {
               </a>
               <a
                 href="#verdicts"
-                className="group inline-flex items-center gap-2 rounded-lg border border-ink/15 bg-surface/70 px-4 py-2.5 text-[13px] font-bold text-ink transition-all duration-200 hover:-translate-y-0.5 hover:border-ink/30 hover:bg-surface active:translate-y-0"
+                className="group inline-flex items-center gap-1.5 px-1.5 py-2 text-[12px] font-bold text-ink-muted underline decoration-ink/20 underline-offset-4 transition-colors duration-200 hover:text-ink hover:decoration-ink/50"
               >
                 Read the verdict guide
                 <ArrowRight
-                  className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5"
+                  className="h-3 w-3 transition-transform duration-200 group-hover:translate-x-0.5"
                   aria-hidden="true"
                 />
               </a>
@@ -442,7 +458,7 @@ export default function LandingPage() {
           <p className="flex items-center gap-3">
             <span className="font-bold tracking-[0.16em] text-ink">VERITRACE</span>
             <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
-            <span>Foundation build 0.1.0</span>
+            <span>Phase 1 build 0.1.0</span>
           </p>
           <p>Planned stack: React · FastAPI · PostgreSQL · Gemini Flash · Tavily</p>
         </footer>

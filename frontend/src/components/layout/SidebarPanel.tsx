@@ -1,6 +1,16 @@
-import { ArrowUpRight, FileSearch, History, PanelsTopLeft, Sparkles, X } from 'lucide-react'
+import {
+  ArrowUpRight,
+  FileSearch,
+  History,
+  LayoutDashboard,
+  PanelsTopLeft,
+  Sparkles,
+  UserRound,
+  X,
+} from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 
+import { useAuth } from '@/auth/authContext'
 import { Brand } from '@/components/layout/Brand'
 import { API_DOCS_URL } from '@/lib/api'
 
@@ -17,7 +27,9 @@ interface SidebarPanelProps {
 
 export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
   const { pathname } = useLocation()
+  const { status, user } = useAuth()
   const isOverview = pathname === '/'
+  const isWorkspace = pathname === '/workspace'
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-y-auto px-6 py-7">
@@ -86,6 +98,38 @@ export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
                 )}
               </Link>
             </li>
+            <li>
+              <Link
+                to="/workspace"
+                onClick={onNavigate}
+                aria-current={isWorkspace ? 'page' : undefined}
+                className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-semibold transition-all duration-300 ${
+                  isWorkspace
+                    ? 'bg-white/[0.085] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] ring-1 ring-white/10'
+                    : 'text-white/60 hover:bg-white/[0.05] hover:text-white'
+                }`}
+              >
+                {isWorkspace && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -left-px top-1/2 h-5 w-[2px] -translate-y-1/2 rounded-full bg-[#8ad9b9]"
+                  />
+                )}
+                <LayoutDashboard
+                  className={`h-4 w-4 transition-colors duration-300 ${
+                    isWorkspace ? 'text-[#9fe0c2]' : 'text-white/40 group-hover:text-[#9fe0c2]'
+                  }`}
+                  aria-hidden="true"
+                />
+                {status === 'authenticated' ? 'My workspace' : 'Workspace'}
+                {isWorkspace && (
+                  <span className="relative ml-auto flex h-2 w-2" aria-hidden="true">
+                    <span className="signal-ping absolute inline-flex h-full w-full rounded-full bg-[#7ed7b1]" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[#7ed7b1]" />
+                  </span>
+                )}
+              </Link>
+            </li>
             {upcomingItems.map((item) => (
               <li key={item.label}>
                 <div
@@ -106,17 +150,51 @@ export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
       </div>
 
       <div className="relative mt-auto space-y-4 pt-10">
+        {status === 'authenticated' && user && (
+          <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] text-[11px] font-extrabold text-white">
+                {user.is_guest ? (
+                  <UserRound className="h-4 w-4 text-[#9fe0c2]" aria-hidden="true" />
+                ) : (
+                  (user.email ?? 'V').charAt(0).toUpperCase()
+                )}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-[12px] font-bold text-white">
+                  {user.is_guest ? 'Guest session' : user.email}
+                </p>
+                <p className="mt-1 flex items-center gap-1.5 text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#9fe0c2]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#7ed7b1]" aria-hidden="true" />
+                  {user.is_guest ? 'Guest access' : 'Signed in'}
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/workspace"
+              onClick={onNavigate}
+              className="group mt-4 flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-bold text-white/70 transition-all duration-200 hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
+            >
+              Open workspace
+              <ArrowUpRight
+                className="h-3 w-3 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
+        )}
+
         <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-[0.18em]">
-            <span className="text-white/55">Foundation</span>
-            <span className="text-[#9fe0c2]">Phase 0 / 8</span>
+            <span className="text-white/55">Build</span>
+            <span className="text-[#9fe0c2]">Phase 1 / 8</span>
           </div>
           <div className="mt-3 flex gap-1" aria-hidden="true">
             {Array.from({ length: 8 }, (_, index) => (
               <span
                 key={index}
                 className={`h-1.5 flex-1 rounded-full transition-colors duration-500 ${
-                  index === 0
+                  index < 2
                     ? 'bg-gradient-to-r from-[#64c59e] to-[#9fe0c2] shadow-[0_0_10px_rgba(126,215,177,0.35)]'
                     : 'bg-white/10'
                 }`}
@@ -124,12 +202,12 @@ export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
             ))}
           </div>
           <p className="mt-3 text-[11.5px] leading-5 text-white/45">
-            Workspace scaffolding is live. The verification engine lands in Phase 4.
+            Accounts and revocable sessions are live. The verification engine lands in Phase 4.
           </p>
         </div>
 
         <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-white/35">
-          <span>v0.1.0 · Foundation</span>
+          <span>v0.1.0 · Phase 1</span>
           <a
             href={API_DOCS_URL}
             target="_blank"

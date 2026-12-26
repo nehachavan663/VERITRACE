@@ -2,10 +2,17 @@ interface BrandProps {
   /** "light" renders light text for dark surfaces; "dark" renders dark text for light surfaces. */
   tone?: 'light' | 'dark'
   compact?: boolean
+  /** Render only the brand mark — useful in tight mobile headers. */
+  markOnly?: boolean
   className?: string
 }
 
-export function Brand({ tone = 'dark', compact = false, className = '' }: BrandProps) {
+export function Brand({
+  tone = 'dark',
+  compact = false,
+  markOnly = false,
+  className = '',
+}: BrandProps) {
   const onDark = tone === 'light'
 
   return (
@@ -43,24 +50,26 @@ export function Brand({ tone = 'dark', compact = false, className = '' }: BrandP
           <circle cx="19.5" cy="5.5" r="2" fill={onDark ? '#1f8564' : '#6fd4ae'} />
         </svg>
       </span>
-      <span className="min-w-0">
-        <span
-          className={`block text-[15px] font-extrabold leading-none tracking-[0.21em] ${
-            onDark ? 'text-white' : 'text-ink'
-          }`}
-        >
-          VERITRACE
-        </span>
-        {!compact && (
+      {!markOnly && (
+        <span className="min-w-0">
           <span
-            className={`mt-1.5 block text-[9px] font-semibold uppercase leading-none tracking-[0.25em] ${
-              onDark ? 'text-white/42' : 'text-ink-muted'
+            className={`block text-[15px] font-extrabold leading-none tracking-[0.21em] ${
+              onDark ? 'text-white' : 'text-ink'
             }`}
           >
-            Evidence, verified.
+            VERITRACE
           </span>
-        )}
-      </span>
+          {!compact && (
+            <span
+              className={`mt-1.5 block text-[9px] font-semibold uppercase leading-none tracking-[0.25em] ${
+                onDark ? 'text-white/42' : 'text-ink-muted'
+              }`}
+            >
+              Evidence, verified.
+            </span>
+          )}
+        </span>
+      )}
     </div>
   )
 }
