@@ -1,6 +1,7 @@
 import axios from 'axios'
 
 import type { ApiErrorDetail, AuthCredentials, AuthResponse, AuthUser } from '@/types/auth'
+import type { AnswerDetail, AnswerListResponse } from '@/types/claims'
 import type { LivenessResponse, ReadinessResponse } from '@/types/health'
 import type {
   SourceDetail,
@@ -207,6 +208,52 @@ export async function submitSource(token: string, url: string): Promise<SubmitSo
 export async function fetchSource(token: string, sourceId: string): Promise<SourceDetail> {
   try {
     const { data } = await apiClient.get<SourceDetail>(`/sources/${sourceId}`, {
+      headers: bearerHeader(token),
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+
+export async function listAnswers(
+  token: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<AnswerListResponse> {
+  try {
+    const { data } = await apiClient.get<AnswerListResponse>('/answers', {
+      headers: bearerHeader(token),
+      params: { limit: options.limit ?? 50, offset: options.offset ?? 0 },
+      signal,
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function submitAnswer(token: string, text: string): Promise<AnswerDetail> {
+  try {
+    // Extraction makes one synchronous LLM call, so allow a longer client timeout
+    // than ordinary CRUD requests while still bounding the wait.
+    const { data } = await apiClient.post<AnswerDetail>(
+      '/answers',
+      { text },
+      { headers: bearerHeader(token), timeout: 60_000 },
+    )
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function fetchAnswer(token: string, answerId: string): Promise<AnswerDetail> {
+  try {
+    const { data } = await apiClient.get<AnswerDetail>(`/answers/${answerId}`, {
       headers: bearerHeader(token),
       timeout: 15_000,
     })

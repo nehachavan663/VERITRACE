@@ -352,18 +352,18 @@ export default function LandingPage() {
             <Reveal className="h-full">
               <ModeCard
                 number="01"
-                phase="Arrives · Phase 5"
+                phase="Extraction live · Verification Phase 5"
                 icon={FileSearch}
                 iconClassName="bg-[#dcefe4] text-[#14644b] ring-[#14644b]/10"
                 accentLineClassName="via-[#1e9b70]/45"
                 title="Verify an existing answer"
                 description="Paste an AI-generated answer and the source URLs it relied on. Each claim is checked against what those pages actually say."
                 bullets={[
-                  'Atomic claim extraction from the answer',
+                  'Atomic claim extraction from the answer (live in the workspace)',
                   'Original citation mapping kept for every claim',
                   'Supporting and contradicting excerpts, linked to the source',
                 ]}
-                footer="Interface arrives in Phase 5, after the verification engine lands."
+                footer="Claim extraction is live in the workspace; verdicts arrive in Phase 5."
               />
             </Reveal>
             <Reveal className="h-full" delay={100}>
@@ -458,7 +458,7 @@ export default function LandingPage() {
           <p className="flex items-center gap-3">
             <span className="font-bold tracking-[0.16em] text-ink">VERITRACE</span>
             <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
-            <span>Phase 2 build 0.1.0</span>
+            <span>Phase 3 build 0.1.0</span>
           </p>
           <p>Planned stack: React · FastAPI · PostgreSQL · Gemini Flash · Tavily</p>
         </footer>

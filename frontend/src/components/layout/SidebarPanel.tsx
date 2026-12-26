@@ -187,14 +187,14 @@ export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
         <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-[0.18em]">
             <span className="text-white/55">Build</span>
-            <span className="text-[#9fe0c2]">Phase 2 / 8</span>
+            <span className="text-[#9fe0c2]">Phase 3 / 8</span>
           </div>
           <div className="mt-3 flex gap-1" aria-hidden="true">
             {Array.from({ length: 8 }, (_, index) => (
               <span
                 key={index}
                 className={`h-1.5 flex-1 rounded-full transition-colors duration-500 ${
-                  index < 3
+                  index < 4
                     ? 'bg-gradient-to-r from-[#64c59e] to-[#9fe0c2] shadow-[0_0_10px_rgba(126,215,177,0.35)]'
                     : 'bg-white/10'
                 }`}
@@ -202,13 +202,14 @@ export function SidebarPanel({ onNavigate, onClose }: SidebarPanelProps) {
             ))}
           </div>
           <p className="mt-3 text-[11.5px] leading-5 text-white/45">
-            Source ingestion is live: SSRF-safe fetching, extraction, PDFs, and passage chunks. The
-            verification engine lands in Phase 4.
+            Source ingestion and atomic claim extraction are live: SSRF-safe fetching, passage
+            chunks, ordered claims, and preserved citation mapping. The verification engine lands
+            in Phase 4.
           </p>
         </div>
 
         <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-white/35">
-          <span>v0.1.0 · Phase 2</span>
+          <span>v0.1.0 · Phase 3</span>
           <a
             href={API_DOCS_URL}
             target="_blank"

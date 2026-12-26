@@ -1,5 +1,6 @@
 """Application configuration, loaded from environment variables and ``.env``."""
 
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -54,6 +55,14 @@ class Settings(BaseSettings):
     source_chunk_size_chars: int = Field(default=1_200, ge=200, le=10_000)
     source_chunk_overlap_chars: int = Field(default=150, ge=0, le=2_000)
     source_max_pdf_pages: int = Field(default=100, ge=1, le=1_000)
+
+    # Claim extraction (Phase 3). Gemini Flash is the approved default provider.
+    llm_provider: Literal["gemini"] = "gemini"
+    gemini_api_key: SecretStr | None = None
+    llm_model: str = "gemini-2.5-flash"
+    llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    claim_max_answer_chars: int = Field(default=20_000, ge=100, le=100_000)
+    claim_max_claims: int = Field(default=100, ge=1, le=500)
 
     # CORS: comma-separated list of allowed browser origins.
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
@@ -118,6 +127,27 @@ class Settings(BaseSettings):
         if len(secret) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters long")
         return SecretStr(secret)
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def normalize_gemini_api_key(cls, value: object) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else str(value)
+        raw = raw.strip()
+        if not raw:
+            return None
+        return SecretStr(raw)
+
+    @field_validator("llm_model")
+    @classmethod
+    def validate_llm_model(cls, value: str) -> str:
+        model = value.strip()
+        if not model or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", model):
+            raise ValueError(
+                "LLM_MODEL must contain only letters, numbers, dots, dashes, or underscores"
+            )
+        return model
 
     @field_validator("cors_origins")
     @classmethod

@@ -14,6 +14,7 @@ from app.core.security import TokenError, decode_access_token
 from app.db.session import get_db
 from app.models.user import User
 from app.models.user_session import UserSession
+from app.providers import StructuredLLMProvider, create_llm_provider
 
 bearer_scheme = HTTPBearer(
     auto_error=False,
@@ -22,6 +23,14 @@ bearer_scheme = HTTPBearer(
 
 DbSessionDep = Annotated[AsyncSession, Depends(get_db)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+def get_claim_provider(settings: SettingsDep) -> StructuredLLMProvider | None:
+    """Return the configured LLM provider, or ``None`` if no key is set."""
+    return create_llm_provider(settings)
+
+
+ClaimProviderDep = Annotated[StructuredLLMProvider | None, Depends(get_claim_provider)]
 
 
 def _unauthorized(message: str) -> HTTPException:

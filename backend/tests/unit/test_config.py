@@ -108,3 +108,42 @@ def test_source_fetch_limits_have_safe_bounds() -> None:
 def test_chunk_overlap_must_be_smaller_than_chunk_size() -> None:
     with pytest.raises(ValidationError, match="SOURCE_CHUNK_OVERLAP_CHARS"):
         Settings(source_chunk_size_chars=500, source_chunk_overlap_chars=500)
+
+
+def test_claim_extraction_settings_defaults_and_bounds() -> None:
+    settings = Settings()
+    assert settings.llm_provider == "gemini"
+    assert settings.llm_model == "gemini-2.5-flash"
+    assert settings.gemini_api_key is None
+    assert settings.llm_timeout_seconds == 30.0
+    assert settings.claim_max_answer_chars == 20_000
+    assert settings.claim_max_claims == 100
+
+    with pytest.raises(ValidationError):
+        Settings(llm_timeout_seconds=0)
+    with pytest.raises(ValidationError):
+        Settings(claim_max_answer_chars=50)
+    with pytest.raises(ValidationError):
+        Settings(claim_max_claims=0)
+
+
+def test_gemini_api_key_is_trimmed_hidden_and_blank_becomes_none() -> None:
+    settings = Settings(gemini_api_key="  secret-gemini-key-123  ")
+    assert settings.gemini_api_key is not None
+    assert settings.gemini_api_key.get_secret_value() == "secret-gemini-key-123"
+    assert "secret-gemini-key-123" not in repr(settings)
+    assert "secret-gemini-key-123" not in str(settings)
+
+    blank = Settings(gemini_api_key="   ")
+    assert blank.gemini_api_key is None
+
+
+@pytest.mark.parametrize("model", ["", "  ", "bad model", "bad/model", "bad;model"])
+def test_llm_model_validation_rejects_unsafe_names(model: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_model=model)
+
+
+def test_llm_model_is_trimmed() -> None:
+    settings = Settings(llm_model="  gemini-2.5-flash  ")
+    assert settings.llm_model == "gemini-2.5-flash"

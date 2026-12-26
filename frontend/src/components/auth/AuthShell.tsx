@@ -70,7 +70,7 @@ export function AuthShell({ step, eyebrow, title, description, children }: AuthS
                   {step}
                 </p>
                 <span className="rounded-full border border-white/10 bg-white/[0.045] px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-white/45">
-                  Phase 2
+                  Phase 3
                 </span>
               </div>
 
@@ -132,7 +132,7 @@ export function AuthShell({ step, eyebrow, title, description, children }: AuthS
                   <span className="text-ink">{step}</span>
                 </p>
                 <span className="shrink-0 rounded-full border border-brand/15 bg-brand-soft px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-brand">
-                  Phase 2
+                  Phase 3
                 </span>
               </div>
               <p className="eyebrow text-brand">{eyebrow}</p>

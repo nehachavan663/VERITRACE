@@ -5,16 +5,62 @@ workspace. It will take an AI-generated answer, isolate each factual claim, and 
 claim against the actual text of its cited sources — returning supported, contradicted,
 unsupported, or insufficient-evidence verdicts with clickable evidence.
 
-> **Current status: Phase 2 — Source ingestion and webpage extraction.** VERITRACE has
-> registered accounts and guest sessions from Phase 1, and now lets authenticated users
-> submit public webpage/PDF URLs for SSRF-safe fetching, readable-text extraction, metadata
-> capture, and ordered passage chunking. Deduplication, retry, and per-user ownership are
-> enforced in PostgreSQL. Claim extraction, web search, AI calls, and citation verification
-> are deliberately **not** implemented yet. See [Roadmap](#roadmap).
+> **Current status: Phase 3 — Atomic claim extraction.** VERITRACE has registered accounts
+> and guest sessions (Phase 1), SSRF-safe source ingestion with readable-text extraction and
+> passage chunking (Phase 2), and now extracts ordered atomic factual claims from submitted
+> AI-generated answers using Gemini Flash behind a swappable provider interface (Phase 3).
+> Original citation markers, URLs, and sentence/character positions are mapped
+> deterministically and stored in PostgreSQL; uncited and ambiguous associations are flagged,
+> never guessed. Evidence matching, verdicts, web search, research mode, and citation
+> verification are deliberately **not** implemented yet. See [Roadmap](#roadmap).
 
 ---
 
-## What works in Phase 2
+## What works in Phase 3
+
+- **Atomic claim extraction:** Authenticated users paste an AI-generated answer. The backend
+  sends one structured Gemini Flash request per answer (behind the `StructuredLLMProvider`
+  interface) to split compound sentences into faithful, atomic factual claims while
+  classifying greetings, opinions, questions, and other non-verifiable statements separately.
+  Claims keep their original wording, answer ID, sentence index, character offsets, citation
+  markers, and linked source URLs. Original answer text is preserved verbatim.
+- **Deterministic citation mapping:** Citation parsing happens in backend code, never in the
+  model. Trailing sentence citations propagate to every claim split from that sentence;
+  multiple citations (`[1, 2]`), ranges (`[3-5]`), adjacent markers (`[1][2]`), and inline
+  URLs are preserved as markers and optional URLs. Inline citation markers that make
+  attachment uncertain are flagged `AMBIGUOUS` with a reason rather than reassigned. Uncited
+  claims are marked `NONE`. Unresolved markers keep their marker text without inventing a URL.
+  Existing owned `Source` rows are linked by normalized URL when available; no source data is
+  duplicated.
+- **Structured validation and safety:** Gemini responses are constrained with a JSON schema
+  and validated with Pydantic. The engine calls the provider at most once per answer, verifies
+  every input sentence is accounted for exactly once, rejects invented tokens/numbers/URLs
+  or citation markers inside claim text, rejects duplicate claims and over-limit results, and
+  treats submitted answer text as untrusted data wrapped in explicit delimiters with
+  prompt-injection instructions. Failures are persisted honestly as `FAILED` answers with a
+  safe `error_code`/`error_message` and **no partial claims**.
+- **Claim persistence:** Alembic revision `0004_claims` adds `answers`, `claims`, and
+  `claim_citations` with user ownership (`ON DELETE CASCADE`), ordered indices, sentence and
+  character spans, citation marker/URL preservation, `EXPLICIT`/`AMBIGUOUS` association
+  status, optional owned `source_id` (`ON DELETE SET NULL`), validation constraints, and
+  lookup indexes.
+- **Authenticated claim API:** `POST /api/v1/answers` submits an answer for synchronous
+  extraction (`201` with `EXTRACTED` or `FAILED` state), `GET /api/v1/answers` lists the
+  current user's extractions newest first (`limit`/`offset`), `GET /api/v1/answers/{id}`
+  returns the original answer with ordered claims, citations, and non-verifiable statements,
+  and `GET /api/v1/answers/{id}/claims/{claim_id}` returns one owned claim. Every query is
+  scoped to the authenticated user; cross-user IDs return `404`.
+- **Claim workspace UI:** The authenticated workspace includes a paste-and-extract panel
+  with character validation/count, loading progress, safe error states, the preserved
+  original answer, ordered claim cards with citation marker/URL chips, explicit
+  cited/ambiguous/uncited indicators, non-verifiable statements, and previous-extraction
+  history with on-demand detail loading. It keeps the forest-green/warm-cream editorial style,
+  responsive layout, keyboard/focus semantics, and reduced-motion-safe animations.
+- **Phase 2 retained:** SSRF-safe webpage/PDF ingestion, readable-text extraction, metadata
+  capture, ordered passage chunks, per-user deduplication/retry, and ownership-scoped source
+  API/UI remain available alongside claim extraction.
+
+### Phase 2 capabilities (retained)
 
 - **URL validation and normalization:** HTTP/HTTPS only; credentials, unsupported schemes,
   control characters, invalid ports/hosts, and overlong URLs are rejected before any
@@ -65,10 +111,11 @@ unsupported, or insufficient-evidence verdicts with clickable evidence.
   revocable JWT sessions validated against `user_sessions`, production-safe auth UI,
   protected workspace routes, sign-out revocation, and live API/PostgreSQL health.
 
-**Not in Phase 2:** claim extraction, Gemini/LLM calls, Tavily web search, evidence matching,
-verdicts, contradiction detection, research mode, embeddings/vector search, chatbot, and
-verification history. VERITRACE also does not execute JavaScript, submit forms, or perform
-OCR.
+**Not in Phase 3:** verdicts (`SUPPORTED`/`CONTRADICTED`/`UNSUPPORTED`/
+`INSUFFICIENT_EVIDENCE`), evidence retrieval/matching, quote grounding, claim-to-source
+correctness judgments, Tavily web search, Mode 2 research/drafting, Flame benchmark endpoints
+(`/find`, `/inspect`, `/open`), embeddings/vector search, chatbot, and full verification
+history/reports. VERITRACE also does not execute JavaScript, submit forms, or perform OCR.
 
 ---
 
@@ -101,9 +148,10 @@ documented in [`docs/architecture.md`](docs/architecture.md).
 | Backend | Python 3.12+ (tested on 3.13), FastAPI, Pydantic v2, pydantic-settings, Uvicorn |
 | Data | PostgreSQL 16, SQLAlchemy 2.1 (async), asyncpg, Alembic |
 | Source ingestion | `httpx2`, Trafilatura, `pypdf`, custom URL normalizer/SSRF guard/chunker |
+| Claim extraction | Gemini Flash via `httpx2` structured-output adapter, Pydantic validation, deterministic citation parser |
 | Quality | pytest, pytest-asyncio, Ruff, mypy, Vitest, Testing Library, oxlint |
 | Ops | Docker, Docker Compose, GitHub Actions, Render, Vercel, Neon |
-| Later phases | Gemini Flash, Tavily, pgvector only if needed |
+| Later phases | Tavily web search, evidence matching/verdict engine, pgvector only if needed |
 
 ---
 
@@ -127,22 +175,24 @@ veritrace/
 │   │   │   ├── dependencies.py   # DB, settings, current user/session dependencies
 │   │   │   └── v1/
 │   │   │       ├── router.py
-│   │   │       └── endpoints/    # health.py, auth.py, sources.py
+│   │   │       └── endpoints/    # health.py, auth.py, sources.py, answers.py
 │   │   ├── core/                 # config.py, logging.py, errors.py, security.py
 │   │   ├── db/                   # base.py (naming conventions), session.py
-│   │   ├── models/               # User, UserSession, Source, SourceChunk
-│   │   ├── schemas/              # health.py, auth.py, source.py
-│   │   ├── providers/            # swappable LLM/search adapters (later)
-│   │   ├── services/             # auth, source_url, url_guard, fetcher, extractor, chunking, source_ingestion
+│   │   ├── models/               # User, UserSession, Source, SourceChunk, Answer, Claim, ClaimCitation
+│   │   ├── schemas/              # health.py, auth.py, source.py, claim.py
+│   │   ├── providers/            # base.py interface, gemini.py structured LLM adapter
+│   │   ├── services/             # auth, source_url, url_guard, fetcher, extractor, chunking,
+│   │   │                         # source_ingestion, citation_mapping, claim_engine, claim_extraction
 │   │   └── workers/              # background execution (later)
 │   ├── alembic/
 │   │   ├── env.py                # async migrations using DATABASE_URL
 │   │   ├── script.py.mako
-│   │   └── versions/             # 0001_baseline, 0002_auth, 0003_sources
+│   │   └── versions/             # 0001_baseline, 0002_auth, 0003_sources, 0004_claims
 │   ├── tests/
 │   │   ├── helpers.py            # shared unit/integration fixtures and builders
-│   │   ├── unit/                 # config, auth, URL/SSRF/fetcher/extractor/chunking, migrations
-│   │   └── integration/          # PostgreSQL readiness, schema, auth, source ingestion
+│   │   ├── unit/                 # config, auth, URL/SSRF/fetcher/extractor/chunking,
+│   │   │                         # citation mapping, claim engine, Gemini provider, migrations
+│   │   └── integration/          # PostgreSQL readiness, schema, auth, source ingestion, claims
 │   ├── alembic.ini
 │   ├── Dockerfile
 │   ├── pyproject.toml            # dependencies + pytest/ruff/mypy config
@@ -157,12 +207,13 @@ veritrace/
     │   │   ├── layout/           # AppShell, Sidebar, TopBar, AuthControls, Brand, StatusPill
     │   │   ├── motion/           # Reveal and reduced-motion helpers
     │   │   ├── sources/          # SourceWorkspace and workspace tests
+    │   │   ├── claims/           # ClaimWorkspace and workspace tests
     │   │   └── health/           # SystemStatusPanel
     │   ├── hooks/useSystemHealth.ts
     │   ├── lib/                  # api.ts, authStorage.ts, authMessages.ts
     │   ├── pages/                # LandingPage, LoginPage, RegisterPage, WorkspacePage, NotFound
     │   ├── test/setup.ts
-    │   ├── types/                # health.ts, auth.ts, sources.ts
+    │   ├── types/                # health.ts, auth.ts, sources.ts, claims.ts
     │   └── App.test.tsx
     ├── public/favicon.svg
     ├── Dockerfile                # build with Node, serve with Nginx
@@ -308,6 +359,12 @@ button; if the API is up but PostgreSQL is not, it reports the degraded state se
 | `SOURCE_CHUNK_SIZE_CHARS` | `1200` | Target maximum characters per passage chunk |
 | `SOURCE_CHUNK_OVERLAP_CHARS` | `150` | Overlap between consecutive chunks (must be smaller than chunk size) |
 | `SOURCE_MAX_PDF_PAGES` | `100` | Maximum PDF pages parsed; larger PDFs become `PARTIALLY_EXTRACTED` |
+| `LLM_PROVIDER` | `gemini` | Structured LLM provider (`gemini` only; swappable behind the interface) |
+| `GEMINI_API_KEY` | unset | **Backend-only secret** for Gemini Flash. Missing/blank means extraction fails explicitly with `provider_not_configured` |
+| `LLM_MODEL` | `gemini-2.5-flash` | Gemini model name (letters, numbers, `.`, `_`, `-` only) |
+| `LLM_TIMEOUT_SECONDS` | `30` | Total timeout for one structured extraction call |
+| `CLAIM_MAX_ANSWER_CHARS` | `20000` | Maximum submitted answer length for claim extraction |
+| `CLAIM_MAX_CLAIMS` | `100` | Maximum claims accepted from one answer |
 
 `DATABASE_URL` accepts `postgresql+asyncpg://`, `postgresql://`, or `postgres://`. For
 managed providers, `sslmode` is translated to asyncpg's `ssl` parameter and
@@ -332,19 +389,22 @@ secrets in `VITE_*` variables — they are visible to every browser.
 `GUEST_SESSION_EXPIRE_MINUTES`, `SOURCE_FETCH_CONNECT_TIMEOUT_SECONDS`,
 `SOURCE_FETCH_READ_TIMEOUT_SECONDS`, `SOURCE_FETCH_TOTAL_TIMEOUT_SECONDS`,
 `SOURCE_MAX_RESPONSE_BYTES`, `SOURCE_MAX_REDIRECTS`, `SOURCE_CHUNK_SIZE_CHARS`,
-`SOURCE_CHUNK_OVERLAP_CHARS`, `SOURCE_MAX_PDF_PAGES`, `VITE_API_BASE_URL`,
-`VITE_API_DOCS_URL`.
+`SOURCE_CHUNK_OVERLAP_CHARS`, `SOURCE_MAX_PDF_PAGES`, `LLM_PROVIDER`, `GEMINI_API_KEY`,
+`LLM_MODEL`, `LLM_TIMEOUT_SECONDS`, `CLAIM_MAX_ANSWER_CHARS`, `CLAIM_MAX_CLAIMS`,
+`VITE_API_BASE_URL`, `VITE_API_DOCS_URL`.
 
 ### Reserved for later phases
 
-No AI or search keys are needed in Phase 2. The backend `.env.example` reserves
-`LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, `SEARCH_PROVIDER=tavily`, `TAVILY_API_KEY`, and
-`EMBEDDINGS_PROVIDER=none`. They are not read by the Phase 2 application. Gemini Flash and
-Tavily have free tiers; check their current quotas before the hackathon demo.
+Source ingestion and claim extraction work without Tavily. The backend `.env.example`
+reserves `SEARCH_PROVIDER=tavily`, `TAVILY_API_KEY`, and `EMBEDDINGS_PROVIDER=none`; they are
+not read by the Phase 3 application. Gemini Flash is required for live extraction and is
+called only from the backend — never expose `GEMINI_API_KEY` through `VITE_*` variables.
+Gemini Flash and Tavily have free tiers; check their current quotas before the hackathon
+demo.
 
 ---
 
-## API — Phase 2
+## API — Phase 3
 
 Base path: `/api/v1`
 
@@ -360,6 +420,10 @@ Base path: `/api/v1`
 | `POST` | `/sources` | Submit a URL and synchronously ingest it (`Bearer` required) | `201` new / `200` existing |
 | `GET` | `/sources` | List the current user's sources, newest first (`limit` 1–100, `offset`) | `200` |
 | `GET` | `/sources/{source_id}` | Get an owned source with text and ordered chunks | `200` (non-owned → `404`) |
+| `POST` | `/answers` | Submit an answer and synchronously extract atomic claims (`Bearer` required) | `201` saved (`EXTRACTED` or `FAILED`) |
+| `GET` | `/answers` | List owned extractions newest first (`limit` 1–100, `offset`) | `200` |
+| `GET` | `/answers/{answer_id}` | Get owned answer with original text, claims, citations, non-verifiable statements | `200` (non-owned → `404`) |
+| `GET` | `/answers/{answer_id}/claims/{claim_id}` | Get one owned claim with its citation associations | `200` (non-owned/wrong parent → `404`) |
 | `GET` | `/openapi.json`, `/docs`, `/redoc` | OpenAPI schema and interactive docs | `200` |
 
 ### Auth request/response shapes
@@ -439,6 +503,73 @@ Base path: `/api/v1`
   without `extracted_text` or chunks. `GET /sources/{id}` returns the full detail for the
   authenticated owner only; other users receive `404`.
 
+### Answer / claim request/response shapes
+
+```jsonc
+// POST /api/v1/answers  (201)
+// Request: { "text": "Apple was founded in 1976 [1]. Its HQ is in Cupertino [2].\n\nReferences:\n[1] https://example.com/founding\n[2] https://example.com/hq" }
+{
+  "id": "<uuid>",
+  "text_preview": "Apple was founded in 1976 [1]. Its HQ is in Cupertino [2]. …",
+  "status": "EXTRACTED", // PENDING | EXTRACTING | EXTRACTED | FAILED (API returns only settled outcomes today)
+  "claim_count": 2,
+  "provider": "gemini",
+  "model": "gemini-2.5-flash",
+  "error_code": null,
+  "error_message": null,
+  "extracted_at": "2026-12-26T10:00:05Z",
+  "created_at": "2026-12-26T10:00:00Z",
+  "updated_at": "2026-12-26T10:00:05Z",
+  "original_text": "…verbatim submitted answer…",
+  "non_verifiable_statements": [
+    { "text": "Hello!", "sentence_index": 0, "char_start": 0, "char_end": 6, "reason": "greeting" }
+  ],
+  "claims": [
+    {
+      "id": "<uuid>",
+      "claim_index": 0,
+      "text": "Apple was founded in 1976.",
+      "sentence_index": 1,
+      "char_start": 7,
+      "char_end": 37,
+      "citation_status": "EXPLICIT", // NONE | EXPLICIT | AMBIGUOUS
+      "citations": [
+        {
+          "id": "<uuid>",
+          "citation_index": 0,
+          "marker": "[1]", // original marker text, never rewritten
+          "marker_type": "bracketed", // bracketed | url
+          "reference_key": "1",
+          "source_url": "https://example.com/founding",
+          "source_id": null, // set only when the URL matches an existing owned Source
+          "association_status": "EXPLICIT", // EXPLICIT | AMBIGUOUS
+          "ambiguity_reason": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `POST /answers` makes at most one LLM call per answer. Failures (missing key, provider
+  timeout/rate limit/blocked response, invalid JSON/schema, incomplete coverage, fabricated
+  content, claim-limit overflow, unexpected error) persist the answer with `status: "FAILED"`,
+  a safe `error_code`/`error_message`, `claim_count: 0`, and empty `claims`; HTTP status is
+  still `201` because the submission itself was accepted. Clients must inspect `status`.
+- Client validation errors return `422`: missing/blank text, non-string text, raw payload over
+  100,000 characters, or text longer than `CLAIM_MAX_ANSWER_CHARS` (handled in the service as
+  `unprocessable_entity`). Missing/invalid tokens return `401`.
+- `GET /answers` returns summaries only (`AnswerSummary` fields) ordered newest first, with
+  `{ "items": [...], "total": n, "limit": 20, "offset": 0 }`. `GET /answers/{id}` returns full
+  detail; `GET /answers/{id}/claims/{claim_id}` returns `ClaimDetail` (claim fields plus
+  `answer_id`). All are ownership-scoped; non-owned or mismatched IDs return `404`.
+- Citation status semantics: trailing sentence citations propagate to every claim split from
+  that sentence and are `EXPLICIT`; any citation marker appearing inline within the sentence
+  is flagged `AMBIGUOUS` with a reason on that claim; sentences with no marker/URL yield
+  `NONE`. Marker text is preserved verbatim; unresolved `[n]` markers keep `source_url: null`
+  rather than inventing a URL. Multiple/range markers expand into one row per referenced key
+  while keeping the original marker text.
+
 `GET /health/ready` when PostgreSQL is unavailable:
 
 ```json
@@ -477,6 +608,7 @@ is no duplicate database URL in `alembic.ini`. Revisions:
 | `0001_baseline` | Empty baseline that establishes the migration chain |
 | `0002_auth` | Creates `users` and `user_sessions` with constraints, FKs, and indexes |
 | `0003_sources` | Creates `sources` and `source_chunks` with ownership, dedupe, and range constraints |
+| `0004_claims` | Creates `answers`, `claims`, and `claim_citations` with ownership, ordering, citation preservation, and source-link constraints |
 
 ### Authentication schema (Phase 1)
 
@@ -508,6 +640,29 @@ is no duplicate database URL in `alembic.ini`. Revisions:
   and valid page ranges. `char_start:char_end` slices `sources.extracted_text` exactly.
 - **Relationships:** one `User` owns many `Source` rows; one `Source` has many
   `SourceChunk` rows ordered by `chunk_index` and deleted with the source.
+
+### Claim schema (Phase 3)
+
+- **`answers`**: `id` (UUID PK), `user_id` (FK → `users.id` `ON DELETE CASCADE`, indexed),
+  `original_text`, `text_preview`, `status` (`PENDING`/`EXTRACTING`/`EXTRACTED`/`FAILED`,
+  check-constrained, indexed), nullable `provider`, `model`, `error_code`, `error_message`,
+  `claim_count` (non-negative), `non_verifiable_statements` (JSON list with sentence/char
+  spans and reasons), nullable `extracted_at`, `created_at`, `updated_at`. Check constraints
+  enforce non-empty text and consistent settled-state/error/claim-count invariants.
+- **`claims`**: `id` (UUID PK), `answer_id` (FK → `answers.id` `ON DELETE CASCADE`, indexed),
+  `claim_index`, `text`, `sentence_index`, `char_start`, `char_end`, `citation_status`
+  (`NONE`/`EXPLICIT`/`AMBIGUOUS`). Unique `(answer_id, claim_index)` preserves order; checks
+  enforce valid spans and non-empty text. Character spans index `answers.original_text`.
+- **`claim_citations`**: `id` (UUID PK), `claim_id` (FK → `claims.id` `ON DELETE CASCADE`,
+  indexed), `citation_index`, `marker`, `marker_type` (`bracketed`/`url`), nullable
+  `reference_key`, `source_url`, nullable `source_id` (FK → `sources.id` `ON DELETE SET
+  NULL`, indexed), `association_status` (`EXPLICIT`/`AMBIGUOUS`), nullable
+  `ambiguity_reason`. Unique `(claim_id, citation_index)`; links only to an existing source
+  owned by the same user and never copies source text/metadata.
+- **Relationships:** one `User` owns many `Answer` rows; one `Answer` has many `Claim` rows
+  ordered by `claim_index`; one `Claim` has many `ClaimCitation` rows ordered by
+  `citation_index`. Deleting an answer cascades claims and citations; deleting a source
+  merely clears `source_id` while preserving the original citation marker/URL.
 
 Tokens are never stored in the database — only the session record and its revocation state.
 The signed JWT carries the session id, and the backend requires both a valid signature and
@@ -549,12 +704,22 @@ RUN_DB_TESTS=1 alembic check
   availability, CORS allow/reject behavior, URL validation/normalization/tracking removal,
   SSRF address/hostname/DNS checks, pinned-IP redirect fetching and error mapping, HTML
   decoding and metadata extraction, PDF extraction edge cases (scanned/encrypted/corrupt/
-  blank/truncated), and deterministic chunk ordering with offsets and page references.
+  blank/truncated), deterministic chunk ordering with offsets and page references,
+  sentence/citation parsing (multiple/range/trailing/inline URLs/reference definitions),
+  claim engine validation (compound splits, citation propagation and ambiguity, non-factual
+  statements, fabricated output, completeness, claim limits, provider error mapping, prompt
+  delimiters), Gemini provider request/error mapping/timeout/block/incomplete/no-key
+  behavior, and the provider factory.
 - Integration tests (in `tests/integration/`, requiring `DATABASE_URL` and
   `RUN_DB_TESTS=1`) cover live PostgreSQL readiness, schema constraints/relationships, the
-  full auth lifecycle, and source ingestion: persistence, ordered chunks, duplicate reuse,
-  retry-in-place, ownership isolation, invalid URLs, empty extraction, and mocked HTML/PDF
-  ingestion. External HTTP is mocked in tests; no live site is required.
+  full auth lifecycle, source ingestion (persistence, ordered chunks, duplicate reuse,
+  retry-in-place, ownership isolation, invalid URLs, empty extraction, mocked HTML/PDF), and
+  claim extraction with a mocked structured provider: ordered claim/citation persistence,
+  source linking limited to owned sources, history pagination/detail/claim detail, auth and
+  ownership isolation, input validation, persisted provider/model failure states without
+  partial claims, one provider call per answer, uncited claims, and prompt-injection output
+  rejection. External HTTP and Gemini are mocked in tests; no live provider or site is
+  required.
 - CI installs dependencies, runs lint/format/type checks, applies migrations, checks
   migration drift, and runs the full test suite against a PostgreSQL service container.
 
@@ -575,8 +740,11 @@ duplicate-email errors, field validation, password visibility toggle, guest acce
 session restore, invalid-token cleanup, sign-out revocation, account-aware landing actions,
 source library loading/empty/error states, URL submit progress, extracted metadata/content/
 chunk previews, PDF page references, duplicate notices, blocked/failed non-success states,
-local and server validation errors, and history selection. The production build is written
-to `frontend/dist/`.
+local and server validation errors, history selection, claim workspace loading/empty/error
+states, paste-and-extract progress, preserved original answer, ordered claims with cited/
+ambiguous/uncited flags and citation links, non-verifiable statements, explicit failed
+extraction state, local/server validation errors, and previous-extraction switching with
+on-demand detail loading. The production build is written to `frontend/dist/`.
 
 ---
 
@@ -609,6 +777,9 @@ manually:
 | `DATABASE_URL` | Neon connection string (secret) |
 | `JWT_SECRET_KEY` | 32+ character secret (generate with `openssl rand -hex 32`) |
 | `CORS_ORIGINS` | `https://your-frontend.vercel.app` (no trailing slash) |
+| `GEMINI_API_KEY` | Gemini Flash API key (secret; leave unset only if live extraction should fail explicitly) |
+| `LLM_PROVIDER` | `gemini` |
+| `LLM_MODEL` | `gemini-2.5-flash` |
 
 The container runs `alembic upgrade head` before starting Uvicorn on Render's `$PORT`.
 Render injects `PORT` automatically; do not hardcode it.
@@ -638,9 +809,9 @@ Render injects `PORT` automatically; do not hardcode it.
 
 ## Background jobs — current limitations
 
-Phase 2 performs source ingestion synchronously within the API request and runs no
-background jobs. When the run pipeline is added, it will start with in-process asyncio
-tasks in the API process. That choice keeps the hackathon build simple, but it is **not
+Phase 2 source ingestion and Phase 3 claim extraction run synchronously within their API
+requests (bounded by fetch/LLM timeouts) and run no background jobs. When the run pipeline is
+added, it will start with in-process asyncio tasks in the API process. That choice keeps the hackathon build simple, but it is **not
 durable**: tasks live in process memory, disappear on restart/deploy/Render spin-down, are
 not coordinated across multiple instances, and rely on per-process concurrency limits.
 Mitigations (single API instance, persisted stage state, startup recovery, retry action) and
@@ -677,7 +848,41 @@ the upgrade path (ARQ/Redis worker) are documented in
   only readable article/PDF text is persisted. Extracted text must still be wrapped as
   untrusted evidence with prompt-injection defenses when AI phases consume it.
 - Ownership is derived from the authenticated session; list/detail queries scope by
-  `user_id` and cross-user source IDs return `404` without leaking existence.
+  `user_id` and cross-user source/answer/claim IDs return `404` without leaking existence.
+- Gemini API keys live only in backend configuration and are sent in the `x-goog-api-key`
+  header, never in URLs, responses, logs, or frontend code. Provider errors are mapped to
+  safe codes/messages; response bodies and exception traces are never surfaced.
+- Submitted answers are untrusted data: they are wrapped in explicit delimiters with
+  instructions to ignore embedded commands, structured output is schema/Pydantic validated,
+  and claim text is checked against the source sentence so injected URLs/markers or
+  fabricated tokens fail the whole extraction instead of being persisted.
+- Citation mapping is deterministic and separate from the LLM: the model only splits
+  sentences into claim text; markers/URLs come from the original answer, ambiguous inline
+  associations are flagged, and nothing is invented or silently reassigned.
+
+### Phase 3 limitations
+
+- Extraction is synchronous inside `POST /answers` with one structured Gemini call per
+  answer (bounded by `LLM_TIMEOUT_SECONDS`). There is no background queue, streaming, or
+  cross-request resume; a client timeout/disconnect does not cancel an in-flight call.
+- Sentence splitting and citation parsing are deterministic best-effort heuristics: decimals
+  and common terminators/newlines are handled, but unusual punctuation, footnote-style
+  markers, or malformed reference lists may yield coarse sentences or unresolved markers
+  (kept verbatim with `source_url: null`). Inline citation markers mark their claim
+  `AMBIGUOUS` instead of guessing which sub-claim they support.
+- Non-verifiable classification (greetings, opinions, questions, etc.) comes from the LLM
+  under schema validation; ambiguous utterances may be classified conservatively and are
+  stored separately from claims.
+- Live extraction requires `GEMINI_API_KEY`. Without it the API remains healthy and other
+  features work, but submissions persist as `FAILED` (`provider_not_configured`) and no
+  claims are saved.
+- No verdicts, evidence retrieval/matching, quote grounding, citation-correctness labels
+  (`CORRECTLY_CITED`/`MISCITED`/`UNCITED`/`BROKEN_CITATION`), Tavily research mode, or Flame
+  benchmark endpoints yet.
+- Input limits (`CLAIM_MAX_ANSWER_CHARS`, `CLAIM_MAX_CLAIMS`) protect request latency/cost;
+  answers over the limit are rejected or fail explicitly rather than silently truncated.
+- Rate limiting beyond provider timeouts and request size/count bounds is planned for
+  Phase 8.
 
 ### Phase 2 limitations
 
@@ -704,9 +909,9 @@ the upgrade path (ARQ/Redis worker) are documented in
 |---|---|---|
 | 0 | Foundation: workspace, API, DB connection, migrations, tests, CI, deployment config | Complete |
 | 1 | Database models + migrations, users, guest mode, email/password auth, account-aware UI | Complete |
-| 2 | Source ingestion: SSRF-safe fetch, extraction, chunking, dedup, per-user ownership | **Complete** |
-| 3 | Provider abstraction + Gemini adapter, claim extraction with citation mapping | Next |
-| 4 | Verification engine: retrieval, evidence judge, quote grounding, verdicts, report scoring | Planned |
+| 2 | Source ingestion: SSRF-safe fetch, extraction, chunking, dedup, per-user ownership | Complete |
+| 3 | Provider abstraction + Gemini adapter, claim extraction with citation mapping | **Complete** |
+| 4 | Verification engine: retrieval, evidence judge, quote grounding, verdicts, report scoring | Next |
 | 5 | Mode 1 workspace: submit answer + URLs, progress, evidence-rich report UI | Planned |
 | 6 | Mode 2 research: Tavily search, cited draft, separate verifier pass, report UI | Planned |
 | 7 | History, conflict UX, inaccessible-source handling, edge-case polish, responsive QA | Planned |
@@ -731,3 +936,6 @@ Each phase is verified before the next begins.
 | Source returns `BLOCKED` / `security_rejected` | Private, loopback, link-local, reserved, and internal hostnames/IPs (including redirect targets and mixed public/private DNS answers) are intentionally blocked. Use a public URL. |
 | Source returns `FAILED` (`timeout`, `website_unavailable`, `response_too_large`) | The site may be down, slow, blocking automated clients, or larger than `SOURCE_MAX_RESPONSE_BYTES`. Check backend logs and adjust fetch limits only deliberately. |
 | PDF returns `UNSUPPORTED` (`ocr_not_supported`) | The PDF has no embedded text layer (scanned images); OCR is not supported. |
+| Claim extraction returns `FAILED` with `provider_not_configured` | Set `GEMINI_API_KEY` in `backend/.env` (or root `.env` for Compose) and restart the API. A blank key is treated as unset. |
+| Claim extraction returns `FAILED` with `provider_timeout` / `provider_rate_limited` / `provider_unavailable` | Check provider reachability, quota/rate limits, and `LLM_TIMEOUT_SECONDS`; retry the answer. Failed answers persist no partial claims. |
+| Claim extraction returns `FAILED` with `invalid_model_output` / `incomplete_extraction` / `claim_limit_exceeded` | The model response failed schema/grounding/coverage validation or exceeded `CLAIM_MAX_CLAIMS`; retry or shorten/split the answer. |

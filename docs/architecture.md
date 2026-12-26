@@ -2,9 +2,9 @@
 
 This document records the approved technical direction and the guardrails the product must
 honor. It is a design reference, not a description of finished features.
-Phases 1 (database and authentication) and 2 (source ingestion and webpage extraction) are
-implemented; later-phase sections describe the required behavior for work that is still
-pending.
+Phases 1 (database and authentication), 2 (source ingestion and webpage extraction), and 3
+(structured provider abstraction and atomic claim extraction) are implemented; later-phase
+sections describe the required behavior for work that is still pending.
 
 ## Approved decisions
 
@@ -29,11 +29,14 @@ FastAPI API ──► Run orchestrator (later phases; background stages in-proce
         │
         ├──► Source ingestion (Phase 2, shared): URL normalize → SSRF-safe fetch → extract → chunk
         │
+        ├──► Claim extraction (Phase 3, shared): parse citations → Gemini structured split → validate/ground
+        │
         └──► Verification engine (shared by both modes)
                  sources → chunks → claims → evidence → verdicts → report
         │
-        ├──► Provider adapters (LLM, search, embeddings) chosen by environment variables
-        └──► PostgreSQL (users, sessions, sources, chunks; later claims, evidence, verdicts, reports)
+        ├──► Provider adapters (Gemini Flash LLM live; Tavily/embeddings later) via environment
+        └──► PostgreSQL (users, sessions, sources, chunks, answers, claims, citations;
+                         later evidence, verdicts, reports)
 ```
 
 Product anchor: ProDuck Hackathon Problem Statement 2 — **“The link doesn't back the
@@ -95,6 +98,39 @@ succeeded. Clients must inspect `status`. Message text is user-safe; internal ex
 traces and content bodies are never returned. Credibility/freshness context for later phases
 may be derived from stored domain/metadata, but is never proof of a claim.
 
+## Claim extraction model (Phase 3)
+
+| Component | Implementation | Responsibility |
+|---|---|---|
+| Provider interface | `app/providers/base.py` | `StructuredLLMProvider` protocol plus safe typed error hierarchy (`not_configured`, `timeout`, `rate_limited`, `unavailable`, `response_error` with safe codes). Keeps provider implementations swappable and testable. |
+| Gemini adapter | `app/providers/gemini.py`, `app/providers/__init__.py` | Calls Gemini REST `models/{model}:generateContent` with `httpx2.AsyncClient`, JSON response schema, temperature 0, total timeout, and API key only in the `x-goog-api-key` header. Maps timeouts, 429, auth failures, 5xx, blocked/truncated contents, and malformed bodies to safe provider errors without leaking response bodies. Factory returns `None` when the key is unset. |
+| Deterministic citation parser | `app/services/citation_mapping.py` | Splits the original answer into ordered sentences with exact offsets, protects URLs/bracket markers, parses reference definitions (`[1] URL`, `1. URL`, `2) URL`) into marker→URL maps, distinguishes trailing vs inline markers/URLs, and expands multiple/range markers without mutating original marker text. |
+| Claim engine | `app/services/claim_engine.py` | Builds the extraction prompt with untrusted-answer delimiters, calls the provider at most once, validates the response against a strict Pydantic schema, enforces complete sentence coverage, checks claim text is grounded in its source sentence (no invented tokens/numbers/URLs/markers, no duplicates), applies claim limits, and builds immutable claim plans with deterministic citation associations. |
+| Persistence/orchestration | `app/services/claim_extraction.py`, `app/models/answer.py`, `app/models/claim.py`, migration `0004_claims` | Creates `Answer` (`PENDING` → `EXTRACTING` → `EXTRACTED`/`FAILED`), persists original text, provider/model, non-verifiable statements, ordered `Claim` rows with spans, and `ClaimCitation` rows. Failed extractions persist only the failed answer (no partial claims). Links citations to existing owned `Source` rows by normalized URL without copying source data; list/detail queries are ownership-scoped. |
+| Claim API | `app/api/v1/endpoints/answers.py`, `app/schemas/claim.py` | Authenticated `POST /answers`, `GET /answers`, `GET /answers/{answer_id}`, `GET /answers/{answer_id}/claims/{claim_id}`. `POST` returns `201` for both settled `EXTRACTED` and `FAILED` outcomes; validation errors `422`; cross-user/wrong-parent `404`. |
+| Workspace UI | `frontend/src/components/claims/ClaimWorkspace.tsx`, `frontend/src/types/claims.ts` | Paste-and-extract form with character count/validation, progress state, safe error panels, preserved original answer, ordered claim cards with citation chips/URLs, explicit cited/ambiguous/uncited indicators, non-verifiable list, previous-extraction history with on-demand detail loading, accessible/responsive styling matching the workspace. |
+
+### Answer statuses and citation semantics
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Answer row created; extraction not started. Kept for future async orchestration; API returns settled outcomes only. |
+| `EXTRACTING` | Structured provider call/validation in progress. |
+| `EXTRACTED` | Validated claims (possibly zero, if all statements were non-verifiable) and non-verifiable statements saved. |
+| `FAILED` | Provider, validation, limit, or unexpected failure. `error_code`/`error_message` are user-safe; `claims` is empty and `claim_count` is `0`. |
+
+| Citation status | Meaning |
+|---|---|
+| `NONE` | Source sentence had no citation marker or URL; claim is stored uncited. |
+| `EXPLICIT` | Claim inherits trailing citation(s) from its source sentence; every claim split from a compound sentence receives the same trailing citations. |
+| `AMBIGUOUS` | A citation marker appeared inline (not trailing) in the source sentence; the marker/URL is preserved but association is flagged with `ambiguity_reason` rather than guessed. |
+
+Citation associations carry their own `EXPLICIT`/`AMBIGUOUS` status so mixed sentences are
+represented honestly. Marker text and URLs are never modified, invented, or reassigned by the
+model; the model only proposes atomic claim wording. If a URL matches an existing `Source`
+owned by the same user, `source_id` is linked (cleared to `NULL` if that source is deleted);
+otherwise `source_url` is stored as supplied and `source_id` stays `NULL`.
+
 ## Verification rules
 
 ### Verdict labels
@@ -124,24 +160,32 @@ readable sources simply do not support.
 - **Quotes are checked programmatically.** Evidence quotes must appear verbatim in the
   supplied passage (after whitespace normalization); otherwise the quote is rejected and
   confidence is downgraded.
-- **Prompt injection is treated as hostile input.** Fetched page text is untrusted data:
-  wrap it in explicit delimiters, state that instructions inside it must be ignored, strip
-  hidden/script content during extraction, constrain LLM output with strict JSON schemas,
-  and never let source content invoke tools or change the pipeline.
+- **Prompt injection is treated as hostile input.** Fetched page text and submitted answers
+  are untrusted data: wrap them in explicit delimiters, state that instructions inside them
+  must be ignored, strip hidden/script content during extraction, constrain LLM output with
+  strict JSON schemas and Pydantic validation, and never let untrusted content invoke tools
+  or change the pipeline. Phase 3 wraps submitted answers in delimited blocks, strips
+  citation markers/URLs before the model call, and rejects model output that invents URLs,
+  markers, numbers, or tokens not present in the source sentence.
 - **URL fetching is SSRF-safe (Phase 2).** Only `http`/`https`; resolve DNS and reject
   loopback, private, link-local, and cloud-metadata addresses before connecting and after
   every redirect; connect to validated IPs to prevent DNS rebinding; enforce redirect,
   timeout, and response-size limits. Fetched content is never executed (no JavaScript).
-  Phase 3+ must additionally wrap extracted text in explicit untrusted-data delimiters and
-  ignore instructions found inside source content.
+  Later AI stages must additionally wrap extracted text in explicit untrusted-data
+  delimiters and ignore instructions found inside source content (Phase 3 already does this
+  for submitted answers).
 - **Provider adapters are modular.** LLM, search, and embedding providers sit behind small
   interfaces and are selected through environment variables. Approved defaults are Gemini
-  Flash and Tavily, not hard dependencies.
+  Flash and Tavily, not hard dependencies. Phase 3 implements the `StructuredLLMProvider`
+  interface and a Gemini Flash REST adapter configured by `LLM_PROVIDER`, `GEMINI_API_KEY`,
+  `LLM_MODEL`, and `LLM_TIMEOUT_SECONDS`; provider API keys are backend-only.
 
 ## In-process background jobs — limitations
 
-Long-running work (Mode 2 research and multi-claim verification) will begin with
-in-process asyncio tasks inside the FastAPI process. This is acceptable for a hackathon
+Phase 2 source ingestion and Phase 3 claim extraction currently run synchronously within
+their API requests (bounded by fetch/LLM timeouts). Long-running work (Mode 2 research and
+multi-claim verification) will begin with in-process asyncio tasks inside the FastAPI
+process. This is acceptable for a hackathon
 single-instance deployment, but it has known limits:
 
 | Limitation | Consequence | Mitigation for the MVP |
