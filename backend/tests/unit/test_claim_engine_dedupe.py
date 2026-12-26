@@ -1,14 +1,19 @@
 from app.services import claim_engine
+from app.services.citation_mapping import parse_answer_citations
 from app.services.claim_engine import (
+    ClaimExtractionPlan,
     _build_plan,
     _ModelClaim,
     _ModelExtraction,
     _ModelNonVerifiable,
-    parse_answer_citations,
 )
 
 
-def _plan(text: str, claims: list[dict], non_verifiable: list[dict] | None = None):
+def _plan(
+    text: str,
+    claims: list[dict[str, object]],
+    non_verifiable: list[dict[str, object]] | None = None,
+) -> ClaimExtractionPlan:
     parsed = parse_answer_citations(text)
     extraction = _ModelExtraction(
         claims=[_ModelClaim(**c) for c in claims],

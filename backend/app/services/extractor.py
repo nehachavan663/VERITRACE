@@ -28,8 +28,10 @@ from app.services.source_url import SourceURLValidationError, normalize_source_u
 
 _META_CHARSET_RE = re.compile(rb"charset\s*=\s*[\"']?([A-Za-z0-9._-]+)", re.IGNORECASE)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_MD_H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _HTML_TYPES = {"text/html", "application/xhtml+xml"}
 _PDF_TYPES = {"application/pdf", "application/x-pdf"}
+_MARKDOWN_TYPES = {"text/markdown", "text/x-markdown"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,6 +359,75 @@ def _extract_pdf(body: bytes, settings: Settings) -> ExtractedDocument:
     )
 
 
+def _looks_like_markdown_url(url: str) -> bool:
+    path = url.split("?", 1)[0].split("#", 1)[0].lower()
+    return path.endswith(".md")
+
+
+def _decode_markdown_text(body: bytes) -> str | None:
+    if not body or b"\x00" in body:
+        return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text.strip():
+        return None
+    # Reject binary-ish payloads with excessive control characters.
+    sample = text[:4000]
+    controls = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\n\r\t\f")
+    if controls > max(1, len(sample) // 20):
+        return None
+    return text
+
+
+def _markdown_title(text: str) -> str | None:
+    for line in text.splitlines():
+        match = _MD_H1_RE.match(line.strip())
+        if match:
+            return _clean_optional(match.group(1), 1000)
+    return None
+
+
+def _extract_markdown(
+    document: FetchedDocument, markdown_text: str, settings: Settings
+) -> ExtractedDocument:
+    text = normalize_extracted_text(markdown_text)
+    if not text:
+        raise ExtractionError(
+            SourceStatus.FAILED,
+            "empty_extraction",
+            "No readable Markdown text was found in this document.",
+        )
+
+    chunks = chunk_text(
+        text,
+        chunk_size=settings.source_chunk_size_chars,
+        overlap=settings.source_chunk_overlap_chars,
+    )
+    if not chunks:
+        raise ExtractionError(
+            SourceStatus.FAILED,
+            "empty_extraction",
+            "No readable Markdown text was found in this document.",
+        )
+
+    return ExtractedDocument(
+        status=SourceStatus.EXTRACTED,
+        content_type="text/markdown",
+        title=_markdown_title(markdown_text),
+        author=None,
+        published_date=None,
+        language=None,
+        canonical_url=document.final_url,
+        site_name=None,
+        text=text,
+        content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        page_count=None,
+        chunks=tuple(chunks),
+    )
+
+
 def extract_document(document: FetchedDocument, settings: Settings) -> ExtractedDocument:
     """Extract main content, metadata, and chunks from a fetched document."""
     content_type = document.content_type
@@ -364,16 +435,31 @@ def extract_document(document: FetchedDocument, settings: Settings) -> Extracted
     if is_pdf:
         return _extract_pdf(document.body, settings)
 
+    if content_type in _MARKDOWN_TYPES:
+        markdown_text = _decode_markdown_text(document.body)
+        if markdown_text is None:
+            raise ExtractionError(
+                SourceStatus.FAILED,
+                "empty_extraction",
+                "No readable Markdown text was found in this document.",
+            )
+        return _extract_markdown(document, markdown_text, settings)
+
     if content_type in _HTML_TYPES or (
         content_type in {"", "application/octet-stream"} and _looks_like_html(document.body)
     ):
         html_text = _decode_html(document.body, document.charset)
         return _extract_html(document, html_text, settings)
 
+    if content_type == "application/octet-stream" and _looks_like_markdown_url(document.final_url):
+        markdown_text = _decode_markdown_text(document.body)
+        if markdown_text is not None:
+            return _extract_markdown(document, markdown_text, settings)
+
     shown_type = content_type or "unknown"
     raise ExtractionError(
         SourceStatus.UNSUPPORTED,
         "unsupported_content_type",
-        f"This content type ({shown_type}) is not supported. Only HTML webpages and PDFs "
-        "can be extracted.",
+        f"This content type ({shown_type}) is not supported. Only HTML webpages, PDFs, "
+        "and Markdown documents can be extracted.",
     )

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
@@ -38,7 +40,7 @@ def test_research_rejects_empty_question(
     async def fake_user() -> _User:
         return _User()
 
-    app = client.app
+    app = cast(FastAPI, client.app)
     app.dependency_overrides[dependencies.get_current_user] = fake_user
 
     resp = client.post("/api/v1/research", json={"question": "   "})

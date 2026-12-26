@@ -277,3 +277,103 @@ def test_sample_pdf_fixture_is_valid_base64_document() -> None:
     # Guard the in-memory PDF factory used across extraction and integration tests.
     pdf = build_pdf(["Fixture text"])
     assert base64.b64encode(pdf).startswith(b"JVBERi0")
+
+
+def test_extracts_markdown_with_text_markdown_content_type() -> None:
+    body = b"# My Title\n\nThis is a readable Markdown paragraph with enough content."
+
+    extracted = extract_document(
+        document(
+            body,
+            content_type="text/markdown",
+            charset="utf-8",
+            final_url="https://example.com/docs/page",
+        ),
+        make_settings(),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.content_type == "text/markdown"
+    assert extracted.title == "My Title"
+    assert "readable Markdown paragraph" in extracted.text
+    assert (
+        extracted.content_hash
+        == __import__("hashlib").sha256(extracted.text.encode("utf-8")).hexdigest()
+    )
+    assert extracted.chunks
+    for chunk in extracted.chunks:
+        assert extracted.text[chunk.char_start : chunk.char_end] == chunk.text
+
+
+def test_extracts_markdown_from_octet_stream_when_url_is_md() -> None:
+    body = b"# Benchmark Doc\n\nThe inspector should read this Markdown body."
+
+    extracted = extract_document(
+        document(
+            body,
+            content_type="application/octet-stream",
+            charset=None,
+            final_url="https://example.com/repo/README.md",
+        ),
+        make_settings(),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.content_type == "text/markdown"
+    assert extracted.title == "Benchmark Doc"
+    assert "read this Markdown body" in extracted.text
+    assert extracted.chunks
+
+
+def test_markdown_without_h1_has_no_title_but_extracts_text() -> None:
+    body = b"## Not an H1\n\nThis Markdown has no top-level H1 heading but is readable."
+
+    extracted = extract_document(
+        document(
+            body,
+            content_type="text/markdown",
+            charset="utf-8",
+            final_url="https://example.com/notes.md",
+        ),
+        make_settings(),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.title is None
+    assert "no top-level H1 heading" in extracted.text
+
+
+def test_rejects_arbitrary_binary_octet_stream_even_with_md_like_bytes() -> None:
+    body = b"\x00\x01\x02\x03\xff\xfe\x00binary-not-markdown"
+
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(
+                body,
+                content_type="application/octet-stream",
+                charset=None,
+                final_url="https://example.com/file.md",
+            ),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.UNSUPPORTED
+    assert caught.value.code == "unsupported_content_type"
+
+
+def test_rejects_non_utf8_octet_stream_md() -> None:
+    body = b"# Caf\xe9\n\nNot utf8 bytes."
+
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(
+                body,
+                content_type="application/octet-stream",
+                charset=None,
+                final_url="https://example.com/file.md",
+            ),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.UNSUPPORTED
+    assert caught.value.code == "unsupported_content_type"

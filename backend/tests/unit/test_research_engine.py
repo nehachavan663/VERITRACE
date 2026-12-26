@@ -1,27 +1,33 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.models.research import ResearchStatus
+from app.models.user import User
 from app.models.verification import VerificationStatus
-from app.services import research_engine
+from app.providers.base import StructuredLLMProvider
+from app.providers.search_base import SearchProvider
+from app.services import research_engine, verification_engine
 
 
 class _FakeDB:
     def __init__(self) -> None:
-        self.added = []
+        self.added: list[object] = []
         self.commits = 0
 
-    def add(self, obj):  # type: ignore[no-untyped-def]
+    def add(self, obj: object) -> None:
         self.added.append(obj)
 
     async def commit(self) -> None:
         self.commits += 1
 
-    async def refresh(self, _obj):  # type: ignore[no-untyped-def]
+    async def refresh(self, _obj: object) -> None:
         return None
 
 
@@ -39,7 +45,7 @@ async def test_submit_research_marks_failed_when_verification_fails(
         error_message="The AI provider is temporarily unavailable. Please try again.",
     )
 
-    async def fake_search(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_search(*_a: object, **_k: object) -> list[dict[str, object]]:
         return [
             {
                 "url": "https://example.com/a",
@@ -50,7 +56,7 @@ async def test_submit_research_marks_failed_when_verification_fails(
             }
         ]
 
-    async def fake_ingest(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_ingest(*_a: object, **_k: object) -> list[SimpleNamespace]:
         return [
             SimpleNamespace(
                 index=1,
@@ -61,26 +67,29 @@ async def test_submit_research_marks_failed_when_verification_fails(
             )
         ]
 
-    async def fake_draft(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_draft(*_a: object, **_k: object) -> str:
         return "Draft answer [1]."
 
-    async def fake_submit_verification(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_submit_verification(*_a: object, **_k: object) -> SimpleNamespace:
         return verification
 
-    async def fake_load(_db, _id):  # type: ignore[no-untyped-def]
+    async def fake_load(_db: object, _id: object) -> object:
         # return the session object that was added
         return db.added[0]
 
     monkeypatch.setattr(research_engine, "_search_sources", fake_search)
     monkeypatch.setattr(research_engine, "_ingest_sources", fake_ingest)
     monkeypatch.setattr(research_engine, "_generate_draft", fake_draft)
-    monkeypatch.setattr(
-        research_engine.verification_engine, "submit_verification", fake_submit_verification
-    )
+    monkeypatch.setattr(verification_engine, "submit_verification", fake_submit_verification)
     monkeypatch.setattr(research_engine, "_load_session", fake_load)
 
     result = await research_engine.submit_research(
-        db, settings, object(), object(), user, question="What happened?"
+        cast(AsyncSession, db),
+        cast(Settings, settings),
+        cast(StructuredLLMProvider | None, object()),
+        cast(SearchProvider | None, object()),
+        cast(User, user),
+        question="What happened?",
     )
 
     assert result.status == ResearchStatus.FAILED
@@ -103,7 +112,7 @@ async def test_submit_research_marks_completed_when_verification_completes(
         error_message=None,
     )
 
-    async def fake_search(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_search(*_a: object, **_k: object) -> list[dict[str, object]]:
         return [
             {
                 "url": "https://example.com/a",
@@ -114,7 +123,7 @@ async def test_submit_research_marks_completed_when_verification_completes(
             }
         ]
 
-    async def fake_ingest(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_ingest(*_a: object, **_k: object) -> list[SimpleNamespace]:
         return [
             SimpleNamespace(
                 index=1,
@@ -125,25 +134,28 @@ async def test_submit_research_marks_completed_when_verification_completes(
             )
         ]
 
-    async def fake_draft(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_draft(*_a: object, **_k: object) -> str:
         return "Draft answer [1]."
 
-    async def fake_submit_verification(*_a, **_k):  # type: ignore[no-untyped-def]
+    async def fake_submit_verification(*_a: object, **_k: object) -> SimpleNamespace:
         return verification
 
-    async def fake_load(_db, _id):  # type: ignore[no-untyped-def]
+    async def fake_load(_db: object, _id: object) -> object:
         return db.added[0]
 
     monkeypatch.setattr(research_engine, "_search_sources", fake_search)
     monkeypatch.setattr(research_engine, "_ingest_sources", fake_ingest)
     monkeypatch.setattr(research_engine, "_generate_draft", fake_draft)
-    monkeypatch.setattr(
-        research_engine.verification_engine, "submit_verification", fake_submit_verification
-    )
+    monkeypatch.setattr(verification_engine, "submit_verification", fake_submit_verification)
     monkeypatch.setattr(research_engine, "_load_session", fake_load)
 
     result = await research_engine.submit_research(
-        db, settings, object(), object(), user, question="What happened?"
+        cast(AsyncSession, db),
+        cast(Settings, settings),
+        cast(StructuredLLMProvider | None, object()),
+        cast(SearchProvider | None, object()),
+        cast(User, user),
+        question="What happened?",
     )
 
     assert result.status == ResearchStatus.COMPLETED
