@@ -8,6 +8,10 @@ import type {
   SourceListResponse,
   SubmitSourceResult,
 } from '@/types/sources'
+import type {
+  VerificationDetail,
+  VerificationListResponse,
+} from '@/types/verification'
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1'
 
@@ -262,3 +266,51 @@ export async function fetchAnswer(token: string, answerId: string): Promise<Answ
     throw normalizeApiError(error)
   }
 }
+
+export async function listVerifications(
+  token: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<VerificationListResponse> {
+  try {
+    const { data } = await apiClient.get<VerificationListResponse>('/verifications', {
+      headers: bearerHeader(token),
+      params: { limit: options.limit ?? 50, offset: options.offset ?? 0 },
+      signal,
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function submitVerification(
+  token: string,
+  text: string,
+  citationUrls: string[],
+): Promise<VerificationDetail> {
+  try {
+    const { data } = await apiClient.post<VerificationDetail>(
+      '/verifications',
+      { text, citation_urls: citationUrls },
+      { headers: bearerHeader(token), timeout: 120_000 },
+    )
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function fetchVerification(token: string, sessionId: string): Promise<VerificationDetail> {
+  try {
+    const { data } = await apiClient.get<VerificationDetail>(`/verifications/${sessionId}`, {
+      headers: bearerHeader(token),
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+

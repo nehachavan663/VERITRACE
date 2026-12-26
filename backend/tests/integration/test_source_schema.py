@@ -134,6 +134,6 @@ async def test_source_tables_constraints_indexes_and_revision_exist_in_postgres(
             "ix_sources_status",
         } <= source_indexes
         assert "ix_source_chunks_source_id" in chunk_indexes
-        assert revision == "0004_claims"
+        assert revision == "0005_verification"
     finally:
         await engine.dispose()

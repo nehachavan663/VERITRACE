@@ -15,6 +15,14 @@ from app.models.source import Source
 from app.models.source_chunk import SourceChunk
 from app.models.user import User
 from app.models.user_session import UserSession
+from app.models.verification import (
+    ClaimVerification,
+    EvidencePassage,
+    EvidenceStance,
+    VerificationSession,
+    VerificationStatus,
+    VerificationVerdict,
+)
 
 __all__ = [
     "Answer",
@@ -23,8 +31,14 @@ __all__ = [
     "CitationStatus",
     "Claim",
     "ClaimCitation",
+    "ClaimVerification",
+    "EvidencePassage",
+    "EvidenceStance",
     "Source",
     "SourceChunk",
     "User",
     "UserSession",
+    "VerificationSession",
+    "VerificationStatus",
+    "VerificationVerdict",
 ]

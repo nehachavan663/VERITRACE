@@ -170,6 +170,6 @@ async def test_claim_tables_constraints_indexes_and_revision_exist_in_postgres()
             "ix_claim_citations_claim_id",
             "ix_claim_citations_source_id",
         } <= citation_indexes
-        assert revision == "0004_claims"
+        assert revision == "0005_verification"
     finally:
         await engine.dispose()

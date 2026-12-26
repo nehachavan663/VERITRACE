@@ -19,6 +19,7 @@ import type { AuthNotice } from '@/auth/authContext'
 import { ClaimWorkspace } from '@/components/claims/ClaimWorkspace'
 import { Reveal } from '@/components/motion/Reveal'
 import { SourceWorkspace } from '@/components/sources/SourceWorkspace'
+import { VerificationWorkspace } from '@/components/verification/VerificationWorkspace'
 import type { AuthUser } from '@/types/auth'
 
 interface Notice {
@@ -66,30 +67,31 @@ function delayStyle(ms: number): CSSProperties {
 
 const roadmap = [
   {
-    phase: '02',
+    phase: '02–03',
     timing: 'Live',
-    title: 'Source ingestion',
+    title: 'Ingestion and claims',
     detail:
-      'SSRF-safe fetching, readable-text extraction, PDF page references, passage chunks, and deduplication.',
-  },
-  {
-    phase: '03',
-    timing: 'Live',
-    title: 'Claim extraction',
-    detail:
-      'Ordered atomic factual claims with original citation mapping, uncited flags, and ambiguity markers.',
+      'SSRF-safe source ingestion, readable extraction, and atomic claim extraction with original citation mapping.',
   },
   {
     phase: '04',
-    timing: 'Next',
-    title: 'Verification engine',
-    detail: 'Passage retrieval, evidence judging, quote grounding, and the four verdict labels.',
+    timing: 'Live',
+    title: 'Benchmark retrieval',
+    detail:
+      'Benchmark-compatible /find, /inspect, and /open endpoints over the same safe retrieval stack.',
   },
   {
-    phase: '05–06',
+    phase: '05',
+    timing: 'Live',
+    title: 'Verification engine',
+    detail:
+      'Claim-by-claim verdicts with evidence passages, exact-quote checks, and clear explanations.',
+  },
+  {
+    phase: '06+',
     timing: 'Planned',
-    title: 'Workspace modes',
-    detail: 'Verify an answer, then research a new question — both through the same engine.',
+    title: 'Research mode',
+    detail: 'Research a new question, then verify its cited draft through the same engine.',
   },
 ] as const
 
@@ -177,10 +179,9 @@ export default function WorkspacePage() {
               {greetingFor(user)}
             </h1>
             <p className="mt-5 max-w-lg text-[14.5px] leading-7 text-ink-muted">
-              Your identity is set up and your session is active. Source ingestion and atomic
-              claim extraction are live below: fetch cited pages or PDFs into readable passages, or
-              paste an AI-generated answer to separate factual claims while preserving the original
-              citation mapping. The shared verification engine arrives in Phase 4.
+              Your identity is set up and your session is active. Ingest cited sources, extract atomic
+              claims, then verify whether the cited evidence actually supports each claim — with
+              evidence passages, exact-quote checks, and clear verdicts.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -196,8 +197,18 @@ export default function WorkspacePage() {
                 Back to overview
               </Link>
               <a
-                href="#claims"
+                href="#verify"
                 className="group inline-flex items-center gap-2 rounded-lg border border-brand/20 bg-brand-soft/70 px-4 py-2.5 text-[13px] font-bold text-brand-deep transition-all duration-200 hover:-translate-y-0.5 hover:border-brand/35 hover:bg-brand-soft active:translate-y-0"
+              >
+                Verify citations
+                <ArrowRight
+                  className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
+              </a>
+              <a
+                href="#claims"
+                className="group inline-flex items-center gap-2 rounded-lg border border-ink/12 bg-surface/70 px-4 py-2.5 text-[13px] font-bold text-ink transition-all duration-200 hover:-translate-y-0.5 hover:border-ink/25 hover:bg-surface active:translate-y-0"
               >
                 Extract claims
                 <ArrowRight
@@ -384,6 +395,8 @@ export default function WorkspacePage() {
           </div>
         </section>
 
+        <VerificationWorkspace />
+
         <ClaimWorkspace />
 
         <SourceWorkspace />
@@ -403,10 +416,10 @@ export default function WorkspacePage() {
                 The shared verification engine is the destination.
               </h2>
               <p className="mt-2.5 max-w-2xl text-[13px] leading-6 text-ink-muted">
-                Phase 1 built accounts and sessions. Phase 2 added SSRF-safe source ingestion,
-                extraction, and passage chunks. Phase 3 now extracts ordered atomic claims from
-                submitted answers with deterministic citation mapping. Next comes the evidence
-                pipeline — no fake controls in the meantime.
+                Phase 1 built accounts and sessions. Phase 2 added SSRF-safe source ingestion and
+                passage chunks. Phase 3 extracts atomic claims with deterministic citation mapping.
+                Phase 4 added benchmark-compatible retrieval, and Phase 5 now verifies whether cited
+                sources actually support each claim.
               </p>
             </div>
 
@@ -419,7 +432,7 @@ export default function WorkspacePage() {
                     </span>
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] ${
-                        item.timing === 'Live' || item.timing === 'Next'
+                        item.timing === 'Live'
                           ? 'border-brand/20 bg-brand-soft text-brand'
                           : 'border-ink/10 bg-paper text-ink-muted/70'
                       }`}
