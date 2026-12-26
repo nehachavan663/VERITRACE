@@ -368,6 +368,86 @@ def _looks_like_table(text: str) -> bool:
     return pipe_lines >= 2 or tab_lines >= 2 or (numeric_lines >= 3 and len(lines) >= 3)
 
 
+def _markdown_table_header(lines: list[str]) -> list[str] | None:
+    # Markdown table header is: header row, separator row (---|:--- etc).
+    if len(lines) < 2:
+        return None
+    if "|" not in lines[0] or "|" not in lines[1]:
+        return None
+    sep = lines[1].strip().strip("|").strip()
+    cells = [c.strip() for c in sep.split("|") if c.strip()]
+    if not cells:
+        return None
+    if all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+        return [lines[0], lines[1]]
+    return None
+
+
+def _ensure_table_header(content: str, full_text: str, start: int) -> str:
+    """Ensure markdown table slices keep their header row when available."""
+    lines = content.splitlines()
+    header = _markdown_table_header([ln for ln in lines if ln.strip()][:4])
+    if header is not None:
+        return content
+    # Only act on pipe-table content.
+    if sum(1 for ln in lines if "|" in ln) < 2:
+        return content
+    # Look backward in the full source text for the nearest table header.
+    before = full_text[max(0, start - 2000) : start]
+    before_lines = [ln.rstrip() for ln in before.splitlines() if ln.strip()]
+    # Find last header pair.
+    found: list[str] | None = None
+    for i in range(len(before_lines) - 1):
+        hdr = _markdown_table_header(before_lines[i : i + 2])
+        if hdr is not None:
+            found = hdr
+    if found is None:
+        return content
+    # Avoid duplicating if already present.
+    if content.lstrip().startswith(found[0].strip()):
+        return content
+    return "\n".join(found) + "\n" + content.lstrip("\n")
+
+
+def _table_to_plain_text(content: str) -> str:
+    """Render markdown table rows as readable sentences without pipe characters."""
+    lines = [ln.rstrip() for ln in content.splitlines()]
+    # Find header cells if present.
+    header_cells: list[str] = []
+    header = _markdown_table_header([ln for ln in lines if ln.strip()][:4])
+    if header is not None:
+        header_cells = [c.strip() for c in header[0].strip().strip("|").split("|")]
+
+    out: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if header is not None and stripped in {header[0].strip(), header[1].strip()}:
+            continue
+        # Markdown separator line
+        if "|" in stripped:
+            cells = [c.strip() for c in stripped.strip().strip("|").split("|")]
+            if cells and all(re.fullmatch(r":?-{3,}:?", c) for c in cells if c):
+                continue
+            if header_cells and len(header_cells) == len(cells):
+                parts = [f"{h}: {v}" for h, v in zip(header_cells, cells, strict=True) if h and v]
+                if parts:
+                    out.append("; ".join(parts) + ".")
+                    continue
+            if cells:
+                clean = "; ".join(c for c in cells if c)
+                if clean:
+                    out.append(clean + ("" if clean.endswith(".") else "."))
+                continue
+        # Non-pipe line
+        out.append(stripped.replace("|", " ").strip())
+    # Fallback
+    if not out:
+        return " ".join(content.replace("|", " ").split()).strip()
+    return "\n".join(out)
+
+
 def _looks_like_chart(text: str) -> bool:
     lowered = text.lower()
     return (
@@ -477,6 +557,17 @@ def _build_slices(
                 piece_start = offset
             piece_end = piece_start + len(piece)
             kind = _classify_kind(piece, title)
+            content_piece = piece
+            if kind == "table":
+                content_piece = _ensure_table_header(content_piece, text, piece_start)
+            elif "|" in content_piece:
+                # Non-table content should not be returned as ambiguous pipe rows.
+                if sum(1 for ln in content_piece.splitlines() if ln.count("|") >= 2) >= 2:
+                    # Table-like but missed by classifier: keep as table with header.
+                    content_piece = _ensure_table_header(content_piece, text, piece_start)
+                    kind = "table"
+                else:
+                    content_piece = content_piece.replace("|", " ")
             slice_id = _make_slice_id(url, kind, piece_start, piece_end, title)
             if slice_id in seen_ids:
                 suffix = hashlib.sha1(f"{slice_id}|{len(seen_ids)}".encode()).hexdigest()[:8]
@@ -487,8 +578,8 @@ def _build_slices(
                     slice_id=slice_id,
                     kind=kind,
                     title=title[:200] or "Section",
-                    tokens=_estimate_tokens(piece),
-                    content=piece,
+                    tokens=_estimate_tokens(content_piece),
+                    content=content_piece,
                     start=piece_start,
                     end=piece_end,
                     date=page_date,

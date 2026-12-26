@@ -1483,3 +1483,36 @@ async def test_find_search_url_preserves_order(monkeypatch: pytest.MonkeyPatch) 
         "https://example.com/first",
         "https://example.com/second",
     ]
+
+
+def test_table_slice_preserves_header_row() -> None:
+    text = "# Results\n\n| Name | Score |\n| --- | --- |\n| Alice | 10 |\n| Bob | 12 |\n"
+    slices = _build_slices("https://example.com/doc", text, "2026-01-01", max_slices=200)
+    table = next(s for s in slices if s.kind == "table")
+    assert "| Name | Score |" in table.content
+    assert "| --- | --- |" in table.content
+    assert "| Alice | 10 |" in table.content
+    assert "| Bob | 12 |" in table.content
+
+
+def test_split_table_fragment_keeps_header() -> None:
+    header = "| Name | Score |\n| --- | --- |\n"
+    rows = "".join(f"| Person {i} | {i} |\n" for i in range(1, 60))
+    text = "# Big table\n\n" + header + rows
+    slices = _build_slices("https://example.com/doc", text, "2026-01-01", max_slices=200)
+    table_slices = [s for s in slices if s.kind == "table"]
+    assert table_slices
+    # any table slice that contains data rows should also contain header
+    for sl in table_slices:
+        if "Person" in sl.content:
+            assert "| Name | Score |" in sl.content
+            assert "| --- | --- |" in sl.content
+
+
+def test_non_table_slice_has_no_pipe_rows() -> None:
+    text = "# Intro\n\nThis is plain text.\n\nIt has two paragraphs."
+    slices = _build_slices("https://example.com/doc", text, "2026-01-01", max_slices=200)
+    assert slices
+    for sl in slices:
+        if sl.kind != "table":
+            assert "|" not in sl.content
