@@ -1,9 +1,10 @@
 # VERITRACE — Architecture Notes
 
-This document records the approved technical direction and the guardrails that later
-phases must implement. It is a design reference, not a description of finished features.
-Phase 1 (database and authentication) is implemented; later-phase sections describe the
-required behavior for work that is still pending.
+This document records the approved technical direction and the guardrails the product must
+honor. It is a design reference, not a description of finished features.
+Phases 1 (database and authentication) and 2 (source ingestion and webpage extraction) are
+implemented; later-phase sections describe the required behavior for work that is still
+pending.
 
 ## Approved decisions
 
@@ -22,15 +23,17 @@ required behavior for work that is still pending.
 VERITRACE frontend (React + Vite)
         │  REST /api/v1 (Axios + TanStack Query)
         ▼
-FastAPI API ──► Run orchestrator (background stages, persisted progress)
+FastAPI API ──► Run orchestrator (later phases; background stages in-process)
         │
         ├──► Research pipeline (Mode 2 only): search → fetch → extract → cited draft
+        │
+        ├──► Source ingestion (Phase 2, shared): URL normalize → SSRF-safe fetch → extract → chunk
         │
         └──► Verification engine (shared by both modes)
                  sources → chunks → claims → evidence → verdicts → report
         │
         ├──► Provider adapters (LLM, search, embeddings) chosen by environment variables
-        └──► PostgreSQL (users, sessions; later runs, sources, claims, evidence, verdicts, reports)
+        └──► PostgreSQL (users, sessions, sources, chunks; later claims, evidence, verdicts, reports)
 ```
 
 Product anchor: ProDuck Hackathon Problem Statement 2 — **“The link doesn't back the
@@ -60,6 +63,37 @@ Session lifetimes default to 12 hours for registered accounts and 7 days for gue
 (configurable). Tokens are never persisted in PostgreSQL; revoking the session row
 invalidates an otherwise unexpired JWT on the next request. CORS is restricted to configured
 origins, auth logging records only IDs, and no password, hash, or token is logged.
+
+## Source ingestion model (Phase 2)
+
+| Component | Implementation | Responsibility |
+|---|---|---|
+| Source schema | `app/models/source.py`, `app/models/source_chunk.py`, migration `0003_sources` | `sources` rows store original/normalized/final URLs, domain, metadata, extraction status/text/hash, timestamps, and user-facing errors. `source_chunks` store ordered passages with exact offsets into `extracted_text` and optional PDF page ranges. |
+| URL normalization | `app/services/source_url.py` | Validates http(s) syntax, rejects credentials/unsupported schemes/control characters/overlong URLs, lowercases/IDNA-normalizes hosts, sorts query parameters, strips fragments and common tracking parameters. Dedupe key is `(user_id, normalized_url)`. |
+| SSRF guard | `app/services/url_guard.py` | Blocks local/internal hostnames and loopback, private, link-local, reserved, multicast, unspecified, non-global, and cloud-metadata IPs (including IPv4-mapped IPv6). DNS is resolved and **every** address must be public. |
+| Safe fetcher | `app/services/fetcher.py` (`httpx2`) | Connects to the validated IP literal with original `Host` and TLS SNI/verification to prevent DNS rebinding; disables env proxies and automatic redirects; revalidates/normalizes every redirect; enforces connect/read/total timeouts, redirect count, and response byte limits; sends a clear user-agent; never executes JavaScript. |
+| Extraction | `app/services/extractor.py` | HTML via Trafilatura with encoding-detection/fallback and metadata (title, author, date, language, site name, canonical URL); PDFs via `pypdf` with page tracking. Scanned PDFs → `UNSUPPORTED`/`ocr_not_supported`; encrypted → `UNSUPPORTED`/`pdf_password_protected`; corrupt → `FAILED`/`pdf_corrupted`; blank/unreadable/truncated → `PARTIALLY_EXTRACTED`. |
+| Chunking | `app/services/chunking.py` | Deterministic ordered chunks with sentence/line/word-aware splits, configured size/overlap, exact character offsets, and PDF page ranges. No embeddings or vector search. |
+| Ingestion service | `app/services/source_ingestion.py` | Runs `PENDING` → `FETCHING` → final status; persists outcomes including failures; deduplicates completed sources per user; retries `FAILED`/`BLOCKED`/`UNSUPPORTED` rows in place; scopes list/detail by `user_id`. |
+| Source API | `app/api/v1/endpoints/sources.py` | Authenticated `POST /sources`, `GET /sources`, `GET /sources/{id}`. New row `201`, existing/retried `200`; invalid URLs `422`; unowned source `404`. |
+| Workspace UI | `frontend/src/components/sources/SourceWorkspace.tsx` | URL form with client validation, progress state, status-aware success/error notices, metadata/text/chunk previews, previous-source history, skeletons, retryable error states, and accessible/responsive styling. |
+
+### Source statuses and error semantics
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Row created, fetch not started. |
+| `FETCHING` | Fetch/extraction in progress. |
+| `EXTRACTED` | Readable text and at least one chunk saved. |
+| `PARTIALLY_EXTRACTED` | Readable text saved, but some PDF pages were blank/unreadable or the page cap truncated the document; `error_message` explains the gap. |
+| `BLOCKED` | Security validation rejected the URL, DNS result, or redirect target (`security_rejected`). |
+| `UNSUPPORTED` | Fetch succeeded but content cannot be processed: non-HTML/PDF type, scanned PDF (`ocr_not_supported`), password-protected PDF (`pdf_password_protected`). |
+| `FAILED` | Network/HTTP/extraction failure: unavailable, forbidden, rate limited, paywall/login, timeout, too many redirects, oversized response, empty extraction, corrupt PDF, unexpected error. |
+
+HTTP `200`/`201` means the submission request was processed, not necessarily that extraction
+succeeded. Clients must inspect `status`. Message text is user-safe; internal exception
+traces and content bodies are never returned. Credibility/freshness context for later phases
+may be derived from stored domain/metadata, but is never proof of a claim.
 
 ## Verification rules
 
@@ -94,9 +128,12 @@ readable sources simply do not support.
   wrap it in explicit delimiters, state that instructions inside it must be ignored, strip
   hidden/script content during extraction, constrain LLM output with strict JSON schemas,
   and never let source content invoke tools or change the pipeline.
-- **URL fetching is SSRF-safe.** Only `http`/`https`; resolve DNS and reject loopback,
-  private, link-local, and cloud-metadata addresses before connecting and after every
-  redirect; enforce redirect, timeout, and response-size limits.
+- **URL fetching is SSRF-safe (Phase 2).** Only `http`/`https`; resolve DNS and reject
+  loopback, private, link-local, and cloud-metadata addresses before connecting and after
+  every redirect; connect to validated IPs to prevent DNS rebinding; enforce redirect,
+  timeout, and response-size limits. Fetched content is never executed (no JavaScript).
+  Phase 3+ must additionally wrap extracted text in explicit untrusted-data delimiters and
+  ignore instructions found inside source content.
 - **Provider adapters are modular.** LLM, search, and embedding providers sit behind small
   interfaces and are selected through environment variables. Approved defaults are Gemini
   Flash and Tavily, not hard dependencies.

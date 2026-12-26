@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "production"]
@@ -45,8 +45,26 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=720, ge=5, le=43_200)
     guest_session_expire_minutes: int = Field(default=10_080, ge=5, le=129_600)
 
+    # Source ingestion (Phase 2). Outbound fetches are SSRF-guarded and bounded.
+    source_fetch_connect_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    source_fetch_read_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    source_fetch_total_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    source_max_response_bytes: int = Field(default=5_000_000, ge=1_024, le=50_000_000)
+    source_max_redirects: int = Field(default=5, ge=0, le=10)
+    source_chunk_size_chars: int = Field(default=1_200, ge=200, le=10_000)
+    source_chunk_overlap_chars: int = Field(default=150, ge=0, le=2_000)
+    source_max_pdf_pages: int = Field(default=100, ge=1, le=1_000)
+
     # CORS: comma-separated list of allowed browser origins.
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
+
+    @model_validator(mode="after")
+    def validate_chunk_settings(self) -> "Settings":
+        if self.source_chunk_overlap_chars >= self.source_chunk_size_chars:
+            raise ValueError(
+                "SOURCE_CHUNK_OVERLAP_CHARS must be smaller than SOURCE_CHUNK_SIZE_CHARS"
+            )
+        return self
 
     @field_validator("database_url")
     @classmethod

@@ -16,8 +16,10 @@ dependencies = [
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
     "PyJWT==2.15.1",
+    "pypdf==7.4.2",
     "sqlalchemy[asyncio]==2.1.10",
     "structlog==26.1.0",
+    "trafilatura==2.4.0",
     "uvicorn[standard]==0.58.0",
 ]
 
@@ -65,3 +67,7 @@ plugins = ["pydantic.mypy"]
 strict = true
 warn_unreachable = true
 exclude = ["^alembic/"]
+
+[[tool.mypy.overrides]]
+module = ["trafilatura", "trafilatura.*", "pypdf", "pypdf.*"]
+ignore_missing_imports = true

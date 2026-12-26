@@ -14,8 +14,9 @@ from app.db.session import dispose_engine
 
 DESCRIPTION = (
     "VERITRACE verifies whether citations in AI-generated answers actually support "
-    "their claims. Phase 1 exposes health and authentication endpoints; the shared "
-    "citation-verification engine arrives in later phases."
+    "their claims. Phase 2 adds SSRF-safe source ingestion, readable-text extraction, "
+    "PDF support, and passage chunking; the shared citation-verification engine arrives "
+    "in later phases."
 )
 
 

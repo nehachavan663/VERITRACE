@@ -458,7 +458,7 @@ export default function LandingPage() {
           <p className="flex items-center gap-3">
             <span className="font-bold tracking-[0.16em] text-ink">VERITRACE</span>
             <span className="h-3 w-px bg-ink/15" aria-hidden="true" />
-            <span>Phase 1 build 0.1.0</span>
+            <span>Phase 2 build 0.1.0</span>
           </p>
           <p>Planned stack: React · FastAPI · PostgreSQL · Gemini Flash · Tavily</p>
         </footer>

@@ -11,9 +11,12 @@ import {
   fetchCurrentUser,
   fetchLiveness,
   fetchReadiness,
+  fetchSource,
+  listSources,
   loginAccount,
   logoutSession,
   registerAccount,
+  submitSource,
 } from '@/lib/api'
 import type { AuthResponse, AuthUser } from '@/types/auth'
 
@@ -28,6 +31,9 @@ vi.mock('@/lib/api', async (importOriginal) => {
     createGuestSession: vi.fn(),
     fetchCurrentUser: vi.fn(),
     logoutSession: vi.fn(),
+    listSources: vi.fn(),
+    submitSource: vi.fn(),
+    fetchSource: vi.fn(),
   }
 })
 
@@ -38,6 +44,9 @@ const mockedLogin = vi.mocked(loginAccount)
 const mockedGuest = vi.mocked(createGuestSession)
 const mockedCurrentUser = vi.mocked(fetchCurrentUser)
 const mockedLogout = vi.mocked(logoutSession)
+const mockedListSources = vi.mocked(listSources)
+const mockedSubmitSource = vi.mocked(submitSource)
+const mockedFetchSource = vi.mocked(fetchSource)
 
 const TOKEN_KEY = 'veritrace.auth.token'
 
@@ -100,6 +109,9 @@ describe('VERITRACE Phase 1 authentication flows', () => {
       new ApiRequestError('Not authenticated.', { status: 401, code: 'unauthorized' }),
     )
     mockedLogout.mockResolvedValue(undefined)
+    mockedListSources.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 })
+    mockedSubmitSource.mockReset()
+    mockedFetchSource.mockReset()
   })
 
   afterEach(() => {

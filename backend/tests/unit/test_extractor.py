@@ -1,0 +1,279 @@
+"""Unit tests for HTML/PDF extraction, metadata, statuses, and chunking."""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+from app.core.config import Settings
+from app.models.source import SourceStatus
+from app.services.extractor import ExtractionError, extract_document
+from app.services.fetcher import FetchedDocument
+from tests.helpers import build_pdf
+
+ARTICLE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bridge Safety Report | Example News</title>
+  <meta name="author" content="Ada Lovelace">
+  <meta property="article:published_time" content="2024-05-01T10:00:00Z">
+  <link rel="canonical" href="https://example.com/canonical-report">
+</head>
+<body>
+  <nav>Home About Subscribe</nav>
+  <div class="cookie-banner">Accept all cookies</div>
+  <main>
+    <article>
+      <h1>Bridge Safety Report</h1>
+      <p>The north bridge passed its 2024 structural inspection with no critical defects.</p>
+      <p>Engineers recorded a maximum load deflection of 14 millimetres under test conditions.</p>
+    </article>
+  </main>
+  <aside>Related: celebrity news</aside>
+  <footer>Copyright Example News</footer>
+</body>
+</html>
+"""
+
+
+def make_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "jwt_secret_key": "extractor-test-secret-0123456789abcdef0123456789abcdef",
+        "source_chunk_size_chars": 200,
+        "source_chunk_overlap_chars": 30,
+        "source_max_pdf_pages": 10,
+    }
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
+
+
+def document(
+    body: bytes,
+    *,
+    content_type: str = "text/html",
+    charset: str | None = "utf-8",
+    final_url: str = "https://example.com/report",
+) -> FetchedDocument:
+    return FetchedDocument(
+        requested_url="https://example.com/report",
+        final_url=final_url,
+        content_type=content_type,
+        charset=charset,
+        body=body,
+    )
+
+
+def test_extracts_main_html_content_and_metadata_without_boilerplate() -> None:
+    extracted = extract_document(document(ARTICLE_HTML.encode()), make_settings())
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.content_type == "text/html"
+    assert extracted.title == "Bridge Safety Report"
+    assert extracted.author == "Ada Lovelace"
+    assert extracted.published_date is not None
+    assert extracted.published_date.startswith("2024-05-01")
+    assert extracted.language == "en"
+    assert extracted.canonical_url == "https://example.com/canonical-report"
+    assert extracted.site_name == "example.com"
+    assert "structural inspection" in extracted.text
+    assert "14 millimetres" in extracted.text
+    assert "Accept all cookies" not in extracted.text
+    assert "Home About Subscribe" not in extracted.text
+    assert "Copyright Example News" not in extracted.text
+    assert len(extracted.content_hash) == 64
+    assert extracted.chunks
+    for chunk in extracted.chunks:
+        assert extracted.text[chunk.char_start : chunk.char_end] == chunk.text
+        assert chunk.page_start is None
+
+
+def test_handles_malformed_html_and_declared_windows_1252_encoding() -> None:
+    body = (
+        "<html><head><meta charset='windows-1252'><title>Caf\xe9 note</title></head>"
+        "<body><article><p>Caf\xe9 owners reported a decisive 4.2 percent rise.</p>"
+        "</article></body></html>"
+    ).encode("windows-1252")
+
+    extracted = extract_document(
+        document(body, charset=None),
+        make_settings(),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert "Café" in extracted.text
+    assert "4.2 percent" in extracted.text
+
+
+def test_falls_back_to_utf8_replacement_for_invalid_bytes() -> None:
+    body = (
+        b"<html><head><title>Bad bytes</title></head><body><p>"
+        + b"\xff" * 3
+        + (b" readable claim remains.</p></body></html>")
+    )
+    extracted = extract_document(document(body, charset="not-a-charset"), make_settings())
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert "readable claim remains." in extracted.text
+
+
+def test_html_with_no_readable_content_fails_as_empty_extraction() -> None:
+    body = b"<html><head><title>App</title></head><body><div id='root'></div></body></html>"
+
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(document(body), make_settings())
+
+    assert caught.value.status is SourceStatus.FAILED
+    assert caught.value.code == "empty_extraction"
+
+
+def test_unsupported_content_type_returns_unsupported_status() -> None:
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(b"\x89PNG\r\n", content_type="image/png", charset=None),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.UNSUPPORTED
+    assert caught.value.code == "unsupported_content_type"
+    assert "image/png" in caught.value.message
+
+
+def test_pdf_extraction_preserves_pages_metadata_and_chunk_references() -> None:
+    first_page = (
+        "The first page states that the dam holds 120 million litres of water. "
+        "It also records the annual inspection date and the responsible agency. "
+    ) * 3
+    second_page = (
+        "The second page confirms the annual inspection passed and lists the follow-up actions. "
+        "It records that all safety valves were tested under full pressure. "
+    ) * 3
+    pdf = build_pdf(
+        [first_page, second_page],
+        title="Dam Inspection",
+        author="Grace Hopper",
+    )
+
+    extracted = extract_document(
+        document(pdf, content_type="application/pdf", charset=None),
+        make_settings(source_chunk_size_chars=200, source_chunk_overlap_chars=20),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.content_type == "application/pdf"
+    assert extracted.title == "Dam Inspection"
+    assert extracted.author == "Grace Hopper"
+    assert extracted.page_count == 2
+    assert "120 million litres" in extracted.text
+    assert "annual inspection passed" in extracted.text
+    assert extracted.chunks
+    assert any(chunk.page_start == 1 for chunk in extracted.chunks)
+    assert any(chunk.page_start == 2 for chunk in extracted.chunks)
+    assert all(chunk.page_start in {1, 2} for chunk in extracted.chunks)
+    assert all(chunk.page_end is not None for chunk in extracted.chunks)
+    for chunk in extracted.chunks:
+        assert extracted.text[chunk.char_start : chunk.char_end] == chunk.text
+
+
+def test_pdf_detected_by_magic_bytes_when_content_type_is_octet_stream() -> None:
+    pdf = build_pdf(["Readable PDF claim about solar output."])
+
+    extracted = extract_document(
+        document(pdf, content_type="application/octet-stream", charset=None),
+        make_settings(),
+    )
+
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert extracted.content_type == "application/pdf"
+    assert "solar output" in extracted.text
+
+
+def test_pdf_with_blank_page_is_partially_extracted_with_truthful_page_refs() -> None:
+    page_one = (
+        "Page one states a detailed factual claim about the reservoir capacity. "
+        "It gives the measured volume and the date of the survey. "
+    ) * 3
+    page_three = (
+        "Page three provides supporting evidence from the independent review. "
+        "It confirms the same figure and describes the verification method. "
+    ) * 3
+    pdf = build_pdf([page_one, None, page_three])
+
+    extracted = extract_document(
+        document(pdf, content_type="application/pdf", charset=None),
+        make_settings(source_chunk_size_chars=200, source_chunk_overlap_chars=20),
+    )
+
+    assert extracted.status is SourceStatus.PARTIALLY_EXTRACTED
+    assert extracted.page_count == 3
+    assert extracted.error_code == "partial_extraction"
+    assert extracted.error_message is not None and "no extractable text" in extracted.error_message
+    pages = {chunk.page_start for chunk in extracted.chunks} | {
+        chunk.page_end for chunk in extracted.chunks
+    }
+    assert pages == {1, 3}
+
+
+def test_scanned_pdf_returns_ocr_not_supported_instead_of_fake_text() -> None:
+    pdf = build_pdf([None, None])
+
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(pdf, content_type="application/pdf", charset=None),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.UNSUPPORTED
+    assert caught.value.code == "ocr_not_supported"
+    assert "OCR" in caught.value.message
+
+
+def test_corrupted_pdf_reports_failure() -> None:
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(
+                b"%PDF-1.7 definitely not valid",
+                content_type="application/pdf",
+                charset=None,
+            ),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.FAILED
+    assert caught.value.code == "pdf_corrupted"
+
+
+def test_password_protected_pdf_returns_unsupported() -> None:
+    pdf = build_pdf(["Secret claim text."], password="hidden-password")
+
+    with pytest.raises(ExtractionError) as caught:
+        extract_document(
+            document(pdf, content_type="application/pdf", charset=None),
+            make_settings(),
+        )
+
+    assert caught.value.status is SourceStatus.UNSUPPORTED
+    assert caught.value.code == "pdf_password_protected"
+
+
+def test_pdf_page_limit_marks_partial_extraction() -> None:
+    pdf = build_pdf(["Page one text.", "Page two text.", "Page three text."])
+
+    extracted = extract_document(
+        document(pdf, content_type="application/pdf", charset=None),
+        make_settings(source_max_pdf_pages=1),
+    )
+
+    assert extracted.status is SourceStatus.PARTIALLY_EXTRACTED
+    assert extracted.page_count == 3
+    assert extracted.error_code == "partial_extraction"
+    assert extracted.error_message is not None and "first 1 of 3" in extracted.error_message
+    assert "Page one text." in extracted.text
+    assert "Page two text." not in extracted.text
+
+
+def test_sample_pdf_fixture_is_valid_base64_document() -> None:
+    # Guard the in-memory PDF factory used across extraction and integration tests.
+    pdf = build_pdf(["Fixture text"])
+    assert base64.b64encode(pdf).startswith(b"JVBERi0")

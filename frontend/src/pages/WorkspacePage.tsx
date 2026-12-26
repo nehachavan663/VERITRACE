@@ -17,6 +17,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/auth/authContext'
 import type { AuthNotice } from '@/auth/authContext'
 import { Reveal } from '@/components/motion/Reveal'
+import { SourceWorkspace } from '@/components/sources/SourceWorkspace'
 import type { AuthUser } from '@/types/auth'
 
 interface Notice {
@@ -65,13 +66,14 @@ function delayStyle(ms: number): CSSProperties {
 const roadmap = [
   {
     phase: '02',
-    timing: 'Next',
+    timing: 'Live',
     title: 'Source ingestion',
-    detail: 'SSRF-safe fetching, readable-text extraction, passage chunking, and deduplication.',
+    detail:
+      'SSRF-safe fetching, readable-text extraction, PDF page references, passage chunks, and deduplication.',
   },
   {
     phase: '03',
-    timing: 'Planned',
+    timing: 'Next',
     title: 'Claim extraction',
     detail: 'Atomic factual claims with the original citation-to-claim mapping preserved.',
   },
@@ -173,9 +175,9 @@ export default function WorkspacePage() {
               {greetingFor(user)}
             </h1>
             <p className="mt-5 max-w-lg text-[14.5px] leading-7 text-ink-muted">
-              Your identity is set up and your session is active. The shared citation-verification
-              engine arrives in Phase 4; both verification and research modes will open on top of
-              it in Phases 5 and 6.
+              Your identity is set up and your session is active. Source ingestion is live below:
+              fetch a cited webpage or PDF safely and preview the exact passages stored for later
+              citation checking. The shared verification engine arrives in Phase 4.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -190,6 +192,16 @@ export default function WorkspacePage() {
                 />
                 Back to overview
               </Link>
+              <a
+                href="#sources"
+                className="group inline-flex items-center gap-2 rounded-lg border border-brand/20 bg-brand-soft/70 px-4 py-2.5 text-[13px] font-bold text-brand-deep transition-all duration-200 hover:-translate-y-0.5 hover:border-brand/35 hover:bg-brand-soft active:translate-y-0"
+              >
+                Ingest a source
+                <ArrowRight
+                  className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
+              </a>
               <a
                 href="#roadmap"
                 className="group inline-flex items-center gap-2 rounded-lg border border-ink/12 bg-surface/70 px-4 py-2.5 text-[13px] font-bold text-ink transition-all duration-200 hover:-translate-y-0.5 hover:border-ink/25 hover:bg-surface active:translate-y-0"
@@ -359,6 +371,8 @@ export default function WorkspacePage() {
           </div>
         </section>
 
+        <SourceWorkspace />
+
         <Reveal className="mt-10" delay={60}>
           <section
             id="roadmap"
@@ -374,9 +388,9 @@ export default function WorkspacePage() {
                 The shared verification engine is the destination.
               </h2>
               <p className="mt-2.5 max-w-2xl text-[13px] leading-6 text-ink-muted">
-                This phase built the account and database layer. Next comes the evidence pipeline
-                that makes every citation check traceable — no fake workspaces or placeholder
-                controls in the meantime.
+                Phase 1 built accounts and sessions. Phase 2 adds SSRF-safe source ingestion,
+                extraction, and passage chunks. Next comes claim extraction and the evidence
+                pipeline — no fake controls in the meantime.
               </p>
             </div>
 
@@ -389,7 +403,7 @@ export default function WorkspacePage() {
                     </span>
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] ${
-                        item.timing === 'Next'
+                        item.timing === 'Live' || item.timing === 'Next'
                           ? 'border-brand/20 bg-brand-soft text-brand'
                           : 'border-ink/10 bg-paper text-ink-muted/70'
                       }`}

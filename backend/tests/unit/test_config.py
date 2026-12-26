@@ -92,3 +92,19 @@ def test_token_lifetimes_have_safe_bounds() -> None:
         Settings(access_token_expire_minutes=1)
     with pytest.raises(ValidationError):
         Settings(guest_session_expire_minutes=0)
+
+
+def test_source_fetch_limits_have_safe_bounds() -> None:
+    with pytest.raises(ValidationError):
+        Settings(source_max_response_bytes=100)
+    with pytest.raises(ValidationError):
+        Settings(source_max_redirects=100)
+    with pytest.raises(ValidationError):
+        Settings(source_chunk_size_chars=100)
+    with pytest.raises(ValidationError):
+        Settings(source_fetch_total_timeout_seconds=0)
+
+
+def test_chunk_overlap_must_be_smaller_than_chunk_size() -> None:
+    with pytest.raises(ValidationError, match="SOURCE_CHUNK_OVERLAP_CHARS"):
+        Settings(source_chunk_size_chars=500, source_chunk_overlap_chars=500)

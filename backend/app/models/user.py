@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.source import Source
     from app.models.user_session import UserSession
 
 
@@ -56,6 +57,11 @@ class User(Base):
     )
 
     sessions: Mapped[list["UserSession"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    sources: Mapped[list["Source"]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,

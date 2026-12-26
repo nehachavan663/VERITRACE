@@ -15,7 +15,7 @@ def load_script_directory() -> ScriptDirectory:
 
 def test_migration_history_has_a_single_head() -> None:
     script = load_script_directory()
-    assert script.get_heads() == ["0002_auth"]
+    assert script.get_heads() == ["0003_sources"]
 
 
 def test_auth_migration_revises_the_baseline() -> None:
@@ -25,3 +25,12 @@ def test_auth_migration_revises_the_baseline() -> None:
     assert revision is not None
     assert revision.down_revision == "0001_baseline"
     assert Path(revision.path).name == "20261226_0002_auth.py"
+
+
+def test_sources_migration_revises_auth() -> None:
+    script = load_script_directory()
+    revision = script.get_revision("0003_sources")
+
+    assert revision is not None
+    assert revision.down_revision == "0002_auth"
+    assert Path(revision.path).name == "20261226_0003_sources.py"

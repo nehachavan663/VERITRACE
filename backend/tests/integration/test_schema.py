@@ -85,6 +85,6 @@ async def test_auth_tables_constraints_and_indexes_exist_in_postgres() -> None:
             "ix_user_sessions_user_id",
             "ix_user_sessions_expires_at",
         } <= session_indexes
-        assert revision == "0002_auth"
+        assert revision == "0003_sources"
     finally:
         await engine.dispose()

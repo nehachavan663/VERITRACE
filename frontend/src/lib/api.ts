@@ -2,6 +2,11 @@ import axios from 'axios'
 
 import type { ApiErrorDetail, AuthCredentials, AuthResponse, AuthUser } from '@/types/auth'
 import type { LivenessResponse, ReadinessResponse } from '@/types/health'
+import type {
+  SourceDetail,
+  SourceListResponse,
+  SubmitSourceResult,
+} from '@/types/sources'
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1'
 
@@ -161,6 +166,51 @@ export async function logoutSession(token: string): Promise<void> {
     await apiClient.post('/auth/logout', undefined, {
       headers: bearerHeader(token),
     })
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function listSources(
+  token: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<SourceListResponse> {
+  try {
+    const { data } = await apiClient.get<SourceListResponse>('/sources', {
+      headers: bearerHeader(token),
+      params: { limit: options.limit ?? 50, offset: options.offset ?? 0 },
+      signal,
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function submitSource(token: string, url: string): Promise<SubmitSourceResult> {
+  try {
+    // Ingestion is synchronous and can include a fetch plus PDF/text extraction,
+    // so this request intentionally gets a longer timeout than auth calls.
+    const response = await apiClient.post<SourceDetail>(
+      '/sources',
+      { url },
+      { headers: bearerHeader(token), timeout: 60_000 },
+    )
+    return { source: response.data, created: response.status === 201 }
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function fetchSource(token: string, sourceId: string): Promise<SourceDetail> {
+  try {
+    const { data } = await apiClient.get<SourceDetail>(`/sources/${sourceId}`, {
+      headers: bearerHeader(token),
+      timeout: 15_000,
+    })
+    return data
   } catch (error) {
     throw normalizeApiError(error)
   }
