@@ -19,6 +19,7 @@ from app.core.security import create_access_token, decode_access_token
 from app.db.session import get_db
 from app.models.user import User
 from app.models.user_session import UserSession
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -71,8 +72,7 @@ class AuthContext:
 
 @pytest.fixture
 async def auth(app: FastAPI) -> AsyncIterator[AuthContext]:
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:

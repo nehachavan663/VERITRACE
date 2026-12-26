@@ -111,9 +111,9 @@ def test_chunk_overlap_must_be_smaller_than_chunk_size() -> None:
 
 
 def test_claim_extraction_settings_defaults_and_bounds() -> None:
-    settings = Settings()
+    settings = Settings(_env_file=None)
     assert settings.llm_provider == "gemini"
-    assert settings.llm_model == "gemini-2.5-flash"
+    assert settings.llm_model == "gemini-3.5-flash-lite"
     assert settings.gemini_api_key is None
     assert settings.llm_timeout_seconds == 30.0
     assert settings.claim_max_answer_chars == 20_000

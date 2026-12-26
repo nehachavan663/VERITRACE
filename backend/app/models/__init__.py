@@ -11,6 +11,7 @@ from app.models.claim import (
     Claim,
     ClaimCitation,
 )
+from app.models.research import ResearchSession, ResearchStatus
 from app.models.source import Source
 from app.models.source_chunk import SourceChunk
 from app.models.user import User
@@ -34,6 +35,8 @@ __all__ = [
     "ClaimVerification",
     "EvidencePassage",
     "EvidenceStance",
+    "ResearchSession",
+    "ResearchStatus",
     "Source",
     "SourceChunk",
     "User",

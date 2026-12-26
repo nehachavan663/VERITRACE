@@ -31,6 +31,7 @@ from app.providers.base import (
     ProviderResponseError,
     ProviderTimeoutError,
 )
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -146,8 +147,7 @@ class ClaimContext:
 
 @pytest.fixture
 async def claims(app: FastAPI) -> AsyncIterator[ClaimContext]:
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
@@ -206,7 +206,7 @@ async def test_submit_extracts_persists_claims_citations_and_non_verifiable_stat
     body = response.json()
     assert body["status"] == "EXTRACTED"
     assert body["provider"] == "gemini"
-    assert body["model"] == "gemini-2.5-flash"
+    assert body["model"] == get_settings().llm_model
     assert body["claim_count"] == 3
     assert body["original_text"] == ANSWER_TEXT
     assert body["error_code"] is None

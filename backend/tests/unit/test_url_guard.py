@@ -119,3 +119,48 @@ async def test_ip_literals_do_not_require_dns() -> None:
     assert await resolve_public_addresses("93.184.216.34", 443) == ("93.184.216.34",)
     with pytest.raises(URLSecurityError):
         await resolve_public_addresses("169.254.169.254", 80)
+
+
+def test_nat64_public_embedded_ipv4_is_allowed() -> None:
+    # RFC 6052 well-known prefix embedding a public IPv4 (NASA case).
+    assert is_forbidden_ip("64:ff9b::c000:42a1") is False
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::7f00:1",  # 127.0.0.1
+        "64:ff9b::a00:1",  # 10.0.0.1
+        "64:ff9b::c0a8:1",  # 192.168.0.1
+        "64:ff9b::a9fe:a9fe",  # 169.254.169.254 metadata
+        "64:ff9b::6440:1",  # 100.64.0.1
+        "64:ff9b::e000:1",  # 224.0.0.1 multicast
+        "64:ff9b::0",  # 0.0.0.0 unspecified
+    ],
+)
+def test_nat64_forbidden_embedded_ipv4_is_blocked(address: str) -> None:
+    assert is_forbidden_ip(address) is True
+
+
+async def test_resolve_accepts_nat64_public_plus_public_ipv4() -> None:
+    async def lookup(host: str, port: int) -> list[tuple[int, int, int, str, tuple[object, ...]]]:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::c000:42a1", 443, 0, 0)),
+            _record("192.0.66.161"),
+        ]
+
+    assert await resolve_public_addresses("science.nasa.gov", 443, lookup=lookup) == (
+        "64:ff9b::c000:42a1",
+        "192.0.66.161",
+    )
+
+
+async def test_resolve_rejects_nat64_with_private_embedded_ipv4() -> None:
+    async def lookup(host: str, port: int) -> list[tuple[int, int, int, str, tuple[object, ...]]]:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::7f00:1", 443, 0, 0)),
+            _record("93.184.216.34"),
+        ]
+
+    with pytest.raises(URLSecurityError, match="private"):
+        await resolve_public_addresses("evil.example", 443, lookup=lookup)

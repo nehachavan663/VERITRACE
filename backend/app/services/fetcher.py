@@ -57,12 +57,14 @@ class FetchError(Exception):
         message: str,
         *,
         final_url: str | None = None,
+        http_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
         self.final_url = final_url
+        self.http_status = http_status
 
 
 def _host_header(url: NormalizedSourceURL) -> str:
@@ -97,41 +99,48 @@ def _http_error(status_code: int) -> FetchError:
             SourceStatus.FAILED,
             "login_required",
             "This page requires a login and cannot be read publicly.",
+            http_status=status_code,
         )
     if status_code == 402:
         return FetchError(
             SourceStatus.FAILED,
             "paywall_required",
             "This page is behind a paywall and cannot be read publicly.",
+            http_status=status_code,
         )
     if status_code in (403, 451):
         return FetchError(
             SourceStatus.FAILED,
             "access_forbidden",
             f"The website refused access to this page (HTTP {status_code}).",
+            http_status=status_code,
         )
     if status_code == 429:
         return FetchError(
             SourceStatus.FAILED,
             "rate_limited",
             "The website is rate limiting requests right now. Try again later.",
+            http_status=status_code,
         )
     if status_code in (404, 410):
         return FetchError(
             SourceStatus.FAILED,
             "website_unavailable",
             f"The page could not be found (HTTP {status_code}).",
+            http_status=status_code,
         )
     if status_code >= 500:
         return FetchError(
             SourceStatus.FAILED,
             "website_unavailable",
             f"The website returned a server error (HTTP {status_code}).",
+            http_status=status_code,
         )
     return FetchError(
         SourceStatus.FAILED,
         "http_error",
         f"The website rejected the request (HTTP {status_code}).",
+        http_status=status_code,
     )
 
 

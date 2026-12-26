@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import NullPool
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.db.session import get_db
 from app.models.source import Source, SourceStatus
 from app.models.source_chunk import SourceChunk
@@ -24,6 +24,7 @@ from app.services import source_ingestion
 from app.services.fetcher import FetchedDocument, FetchError
 from app.services.source_url import NormalizedSourceURL
 from tests.helpers import build_pdf
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -91,8 +92,7 @@ class SourceContext:
 
 @pytest.fixture
 async def sources(app: FastAPI) -> AsyncIterator[SourceContext]:
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:

@@ -21,6 +21,8 @@ export default function App() {
           </Route>
           <Route element={<ProtectedRoute />}>
             <Route path="workspace" element={<WorkspacePage />} />
+            <Route path="workspace/research" element={<WorkspacePage />} />
+            <Route path="workspace/history" element={<WorkspacePage />} />
           </Route>
           <Route path="*" element={<NotFoundPage />} />
         </Route>

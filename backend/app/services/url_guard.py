@@ -43,6 +43,7 @@ _BLOCKED_IPS = {
     ipaddress.ip_address("100.100.100.200"),  # Alibaba Cloud metadata
     ipaddress.ip_address("fd00:ec2::254"),  # AWS IPv6 metadata
 }
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 
 
 class URLSecurityError(Exception):
@@ -61,6 +62,13 @@ class URLResolutionError(Exception):
         self.message = message
 
 
+def _nat64_embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the embedded IPv4 for an RFC 6052 NAT64 well-known prefix address."""
+    if ip in _NAT64_WELL_KNOWN_PREFIX:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
 def is_forbidden_ip(address: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True when an address is not a public, globally routable unicast IP."""
     try:
@@ -68,8 +76,16 @@ def is_forbidden_ip(address: str | ipaddress.IPv4Address | ipaddress.IPv6Address
     except ValueError:
         return True
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        else:
+            embedded_ipv4 = _nat64_embedded_ipv4(ip)
+            if embedded_ipv4 is not None:
+                # NAT64 addresses are reserved; allow only when the embedded IPv4 is
+                # itself a permitted public address.
+                return is_forbidden_ip(embedded_ipv4)
+
     if ip in _BLOCKED_IPS:
         return True
     if (

@@ -6,9 +6,10 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.verification import EvidenceStance, VerificationStatus, VerificationVerdict
+from app.services.provenance import detect_evidence_provenance
 from app.services.source_url import SourceURLValidationError, normalize_source_url
 
 
@@ -42,6 +43,12 @@ class VerificationCreateRequest(BaseModel):
         return cleaned
 
 
+class EvidenceProvenanceResponse(BaseModel):
+    type: str
+    mentioned_source_name: str | None = None
+    note: str | None = None
+
+
 class EvidencePassageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,6 +65,56 @@ class EvidencePassageResponse(BaseModel):
     page_end: int | None
     stance: EvidenceStance
     quote_verified: bool
+    provenance: EvidenceProvenanceResponse | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_provenance(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            if value.get("provenance") is None:
+                prov = detect_evidence_provenance(
+                    passage_text=value.get("passage_text"),
+                    quote_text=value.get("quote_text"),
+                )
+                value = {
+                    **value,
+                    "provenance": {
+                        "type": prov.type,
+                        "mentioned_source_name": prov.mentioned_source_name,
+                        "note": prov.note,
+                    },
+                }
+            return value
+        # ORM object / attribute object
+        if not hasattr(value, "__dict__") and not hasattr(value, "passage_text"):
+            return value
+        if getattr(value, "provenance", None) is not None:
+            return value
+        prov = detect_evidence_provenance(
+            passage_text=getattr(value, "passage_text", None),
+            quote_text=getattr(value, "quote_text", None),
+        )
+        # Return a dict so Pydantic can validate uniformly.
+        return {
+            "id": value.id,
+            "source_id": getattr(value, "source_id", None),
+            "evidence_index": value.evidence_index,
+            "source_url": value.source_url,
+            "source_title": getattr(value, "source_title", None),
+            "passage_text": value.passage_text,
+            "quote_text": getattr(value, "quote_text", None),
+            "char_start": getattr(value, "char_start", None),
+            "char_end": getattr(value, "char_end", None),
+            "page_start": getattr(value, "page_start", None),
+            "page_end": getattr(value, "page_end", None),
+            "stance": value.stance,
+            "quote_verified": value.quote_verified,
+            "provenance": {
+                "type": prov.type,
+                "mentioned_source_name": prov.mentioned_source_name,
+                "note": prov.note,
+            },
+        }
 
 
 class ClaimVerificationResponse(BaseModel):

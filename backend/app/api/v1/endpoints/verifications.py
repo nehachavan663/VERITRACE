@@ -181,3 +181,14 @@ async def get_claim_verification(
             EvidencePassageResponse.model_validate(ep) for ep in cv.evidence_passages
         ],
     )
+
+
+@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_verification(
+    session_id: UUID,
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+) -> None:
+    deleted = await verification_engine.delete_owned_verification(db, current_user.id, session_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification not found.")

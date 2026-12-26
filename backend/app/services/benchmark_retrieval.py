@@ -10,9 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from threading import Lock
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -85,6 +88,111 @@ class LoadedPage:
     text: str
     slices: tuple[PageSlice, ...]
     warnings: tuple[BenchmarkWarning, ...]
+
+
+_PAGE_CACHE_TTL_SECONDS = 300.0
+_PAGE_CACHE_MAX_ENTRIES = 128
+_PAGE_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(slots=True)
+class _PageCacheEntry:
+    value: LoadedPage
+    expires_at: float
+    size_bytes: int
+
+
+_PAGE_CACHE: OrderedDict[str, _PageCacheEntry] = OrderedDict()
+_PAGE_CACHE_LOCK = Lock()
+_PAGE_CACHE_BYTES = 0
+
+
+def _page_cache_settings_fingerprint(settings: Settings) -> str:
+    # Only settings that affect fetched/extracted/sliced page representation.
+    return json.dumps(
+        {
+            "max_inspect_slices": settings.benchmark_max_inspect_slices,
+            "max_response_bytes": settings.source_max_response_bytes,
+            "max_redirects": settings.source_max_redirects,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _page_cache_key(normalized_url: str, settings: Settings) -> str:
+    return f"{normalized_url}\n{_page_cache_settings_fingerprint(settings)}"
+
+
+def _estimate_page_size(page: LoadedPage) -> int:
+    size = (
+        len(page.normalized_url)
+        + len(page.final_url)
+        + len(page.title or "")
+        + len(page.date or "")
+        + len(page.content_type)
+        + len(page.text)
+    )
+    for item in page.slices:
+        size += len(item.slice_id) + len(item.kind) + len(item.title) + len(item.content) + 64
+        if item.date:
+            size += len(item.date)
+    for warning in page.warnings:
+        size += len(warning.code) + len(warning.detail) + 16
+    return size
+
+
+def clear_page_cache() -> None:
+    global _PAGE_CACHE_BYTES
+    with _PAGE_CACHE_LOCK:
+        _PAGE_CACHE.clear()
+        _PAGE_CACHE_BYTES = 0
+
+
+def _cache_get(key: str, *, now: float | None = None) -> LoadedPage | None:
+    global _PAGE_CACHE_BYTES
+    ts = time.monotonic() if now is None else now
+    with _PAGE_CACHE_LOCK:
+        entry = _PAGE_CACHE.get(key)
+        if entry is None:
+            return None
+        if entry.expires_at <= ts:
+            _PAGE_CACHE.pop(key, None)
+            _PAGE_CACHE_BYTES = max(0, _PAGE_CACHE_BYTES - entry.size_bytes)
+            return None
+        _PAGE_CACHE.move_to_end(key)
+        return entry.value
+
+
+def _cache_set(key: str, page: LoadedPage, *, now: float | None = None) -> None:
+    global _PAGE_CACHE_BYTES
+    ts = time.monotonic() if now is None else now
+    entry = _PageCacheEntry(
+        value=page,
+        expires_at=ts + _PAGE_CACHE_TTL_SECONDS,
+        size_bytes=_estimate_page_size(page),
+    )
+    with _PAGE_CACHE_LOCK:
+        existing = _PAGE_CACHE.pop(key, None)
+        if existing is not None:
+            _PAGE_CACHE_BYTES = max(0, _PAGE_CACHE_BYTES - existing.size_bytes)
+        _PAGE_CACHE[key] = entry
+        _PAGE_CACHE_BYTES += entry.size_bytes
+        _evict_page_cache_locked(ts)
+
+
+def _evict_page_cache_locked(now: float) -> None:
+    global _PAGE_CACHE_BYTES
+    expired = [key for key, entry in _PAGE_CACHE.items() if entry.expires_at <= now]
+    for key in expired:
+        entry = _PAGE_CACHE.pop(key, None)
+        if entry is not None:
+            _PAGE_CACHE_BYTES = max(0, _PAGE_CACHE_BYTES - entry.size_bytes)
+    while _PAGE_CACHE and (
+        len(_PAGE_CACHE) > _PAGE_CACHE_MAX_ENTRIES or _PAGE_CACHE_BYTES > _PAGE_CACHE_MAX_BYTES
+    ):
+        _, entry = _PAGE_CACHE.popitem(last=False)
+        _PAGE_CACHE_BYTES = max(0, _PAGE_CACHE_BYTES - entry.size_bytes)
 
 
 def _warning(code: WarningCode, detail: str) -> BenchmarkWarning:
@@ -170,6 +278,22 @@ def _is_url_query(query: str) -> bool:
     except SourceURLValidationError:
         return False
     return normalized.normalized.startswith(("http://", "https://"))
+
+
+def _direct_url_query_results(query: str) -> list[FindResult]:
+    try:
+        normalized = normalize_source_url(query).normalized
+    except SourceURLValidationError:
+        return []
+    return [
+        FindResult(
+            url=normalized,
+            title=_title_from_url(normalized),
+            date=None,
+            trust=0.5,
+            why=_trim_why(f"Direct URL query: {normalized}", 300),
+        )
+    ]
 
 
 def _query_terms(query: str) -> list[str]:
@@ -417,6 +541,96 @@ def _outdated_warning(page_date: str | None, max_age_days: int | None) -> Benchm
     return None
 
 
+def _classify_fetch_error(exc: FetchError) -> BenchmarkEngineError:
+    """Map a structured fetch failure to a contract-safe benchmark error."""
+    if exc.status == SourceStatus.BLOCKED or exc.code == "security_rejected":
+        logger.warning(
+            "benchmark.fetch_rejected",
+            error_code="blocked",
+            fetch_code=exc.code,
+            http_status=exc.http_status,
+        )
+        return BenchmarkEngineError("blocked", "The URL was blocked by security policy.")
+
+    if exc.http_status in {404, 410}:
+        logger.info(
+            "benchmark.fetch_not_found",
+            error_code="not_found",
+            fetch_code=exc.code,
+            http_status=exc.http_status,
+        )
+        return BenchmarkEngineError("not_found", "The requested page was not found.")
+
+    if exc.code == "timeout":
+        logger.warning(
+            "benchmark.fetch_failed",
+            error_code="internal",
+            fetch_code=exc.code,
+            failure_category="timeout",
+            http_status=exc.http_status,
+        )
+        return BenchmarkEngineError("internal", "The page took too long to respond.")
+
+    if exc.code == "rate_limited":
+        logger.warning(
+            "benchmark.fetch_failed",
+            error_code="internal",
+            fetch_code=exc.code,
+            failure_category="rate_limited",
+            http_status=exc.http_status,
+        )
+        return BenchmarkEngineError(
+            "internal", "The upstream site rate-limited the request. Try again later."
+        )
+
+    if exc.code in {"login_required", "paywall_required", "access_forbidden"}:
+        logger.warning(
+            "benchmark.fetch_failed",
+            error_code="internal",
+            fetch_code=exc.code,
+            failure_category="access_denied",
+            http_status=exc.http_status,
+        )
+        return BenchmarkEngineError("internal", "The page could not be accessed.")
+
+    if exc.code in {
+        "website_unavailable",
+        "too_many_redirects",
+        "response_too_large",
+        "http_error",
+    }:
+        category = "upstream_server_error" if (exc.http_status or 0) >= 500 else "upstream_failure"
+        if exc.code == "too_many_redirects":
+            category = "redirect_limit"
+        elif exc.code == "response_too_large":
+            category = "response_too_large"
+        logger.warning(
+            "benchmark.fetch_failed",
+            error_code="internal",
+            fetch_code=exc.code,
+            failure_category=category,
+            http_status=exc.http_status,
+        )
+        if exc.code == "too_many_redirects":
+            return BenchmarkEngineError("internal", "The page redirected too many times.")
+        if exc.code == "response_too_large":
+            return BenchmarkEngineError("internal", "The page was too large to process.")
+        if (exc.http_status or 0) >= 500:
+            return BenchmarkEngineError("internal", "The upstream site returned a server error.")
+        if exc.http_status is not None and exc.http_status >= 400:
+            return BenchmarkEngineError("internal", "The upstream site rejected the request.")
+        return BenchmarkEngineError("internal", "The page could not be fetched.")
+
+    logger.warning(
+        "benchmark.fetch_failed",
+        error_code="internal",
+        fetch_code=exc.code,
+        failure_category="unknown",
+        http_status=exc.http_status,
+    )
+    return BenchmarkEngineError("internal", "The page could not be fetched.")
+
+
 async def _load_page(
     url: str,
     settings: Settings,
@@ -428,20 +642,25 @@ async def _load_page(
     # They must never be logged or sent to unrelated domains.
     _ = account
     normalized = _validate_benchmark_target(url)
+    cache_key = _page_cache_key(normalized, settings)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
     try:
         document = await fetch_source(
             normalize_source_url(normalized),
             settings,
         )
     except FetchError as exc:
-        if exc.status == SourceStatus.BLOCKED:
-            raise BenchmarkEngineError("blocked", exc.message) from exc
-        if exc.code in {"website_unavailable", "http_error"} and "404" in exc.message:
-            raise BenchmarkEngineError("not_found", exc.message) from exc
-        # Return a page-level warning path for inspect/open callers by raising; caller maps.
-        raise BenchmarkEngineError("internal", exc.message) from exc
+        raise _classify_fetch_error(exc) from exc
     except Exception as exc:
-        logger.warning("benchmark.fetch_failed", error_type=type(exc).__name__)
+        logger.warning(
+            "benchmark.fetch_failed",
+            error_code="internal",
+            fetch_code="unexpected",
+            failure_category="unexpected",
+        )
         raise BenchmarkEngineError("internal", "The page could not be fetched.") from exc
 
     try:
@@ -477,7 +696,7 @@ async def _load_page(
             max_slices=settings.benchmark_max_inspect_slices,
         )
     )
-    return LoadedPage(
+    page = LoadedPage(
         normalized_url=normalized,
         final_url=document.final_url,
         title=extracted.title,
@@ -487,6 +706,8 @@ async def _load_page(
         slices=slices,
         warnings=tuple(warnings),
     )
+    _cache_set(cache_key, page)
+    return page
 
 
 def _rank_slices(query: str, slices: tuple[PageSlice, ...]) -> list[PageSlice]:
@@ -583,13 +804,44 @@ def _dedupe_results(results: list[FindResult], limit: int) -> list[FindResult]:
     return out
 
 
+def _search_provider_failure(exc: SearchProviderError) -> BenchmarkEngineError:
+    failure_category = {
+        "search_provider_not_configured": "not_configured",
+        "search_provider_timeout": "timeout",
+        "search_provider_rate_limited": "rate_limited",
+        "search_provider_unavailable": "upstream_unavailable",
+        "search_provider_response_error": "invalid_response",
+    }.get(exc.code, "unknown")
+    message = {
+        "search_provider_not_configured": "Search provider is not configured.",
+        "search_provider_timeout": "The search provider took too long to respond.",
+        "search_provider_rate_limited": "The search provider rate-limited the request.",
+        "search_provider_unavailable": "The search provider is temporarily unavailable.",
+        "search_provider_response_error": "The search provider returned an unusable response.",
+    }.get(exc.code, "The search request could not be completed.")
+    logger.warning(
+        "benchmark.search_provider_failed",
+        provider="tavily",
+        error_code=exc.code,
+        failure_category=failure_category,
+    )
+    return BenchmarkEngineError("internal", message)
+
+
 async def _search_via_provider(
     request: FindRequest,
     settings: Settings,
     provider: SearchProvider | None,
 ) -> list[FindResult]:
     if provider is None:
-        return []
+        logger.warning(
+            "benchmark.search_provider_failed",
+            provider=settings.search_provider,
+            error_code="search_provider_not_configured",
+            failure_category="not_configured",
+        )
+        raise BenchmarkEngineError("internal", "Search provider is not configured.")
+
     max_age_days = request.freshness.max_age_days if request.freshness else None
     try:
         candidates = await provider.search(
@@ -600,8 +852,18 @@ async def _search_via_provider(
             timeout_seconds=settings.tavily_timeout_seconds,
         )
     except SearchProviderError as exc:
-        logger.warning("benchmark.search_provider_error", code=exc.code)
-        return []
+        raise _search_provider_failure(exc) from exc
+    except Exception:
+        logger.warning(
+            "benchmark.search_provider_failed",
+            provider=settings.search_provider,
+            error_code="search_provider_unexpected_error",
+            failure_category="unexpected",
+        )
+        raise BenchmarkEngineError(
+            "internal", "The search request could not be completed."
+        ) from None
+
     results: list[FindResult] = []
     for cand in candidates:
         item = _result_from_candidate(cand)
@@ -646,16 +908,42 @@ async def _search_via_search_url(
         )
     candidates.append(search_url)
 
+    # Deduplicate candidate URLs while preserving order.
+    seen_urls: set[str] = set()
+    deduped_candidates: list[str] = []
+    for candidate in candidates:
+        if candidate not in seen_urls:
+            seen_urls.add(candidate)
+            deduped_candidates.append(candidate)
+    candidates = deduped_candidates
+
     # Do not forward account credentials by default; benchmark spec is undocumented.
     # We only keep them isolated and unused to avoid leaking to unrelated domains.
     last_error: Exception | None = None
+    last_error_code: str | None = None
     for candidate_url in candidates:
         try:
             normalized = normalize_source_url(candidate_url)
             doc = await fetch_source(normalized, settings)
             body_text = doc.body.decode(doc.charset or "utf-8", errors="replace")
+        except FetchError as exc:
+            last_error = exc
+            last_error_code = exc.code
+            logger.warning(
+                "benchmark.search_url_fetch_failed",
+                failure_category="fetch_error",
+                error_code=exc.code,
+                http_status=exc.http_status,
+            )
+            continue
         except Exception as exc:
             last_error = exc
+            last_error_code = type(exc).__name__
+            logger.warning(
+                "benchmark.search_url_fetch_failed",
+                failure_category="unexpected",
+                error_code=type(exc).__name__,
+            )
             continue
 
         # JSON path
@@ -665,7 +953,7 @@ async def _search_via_search_url(
             payload = None
         if payload is not None:
             parsed = _parse_search_payload(payload, base_url=doc.final_url)
-            if parsed:
+            if parsed is not None:
                 return _dedupe_results(parsed, settings.benchmark_max_find_results)
 
         # HTML path
@@ -674,11 +962,22 @@ async def _search_via_search_url(
             return _dedupe_results(parsed_html, settings.benchmark_max_find_results)
 
     if last_error is not None:
-        logger.warning("benchmark.search_url_failed", error_type=type(last_error).__name__)
+        logger.warning(
+            "benchmark.search_url_failed",
+            failure_category="all_candidates_failed",
+            error_code=last_error_code,
+        )
+    else:
+        logger.info("benchmark.search_url_no_results")
     return []
 
 
-def _parse_search_payload(payload: Any, *, base_url: str) -> list[FindResult]:
+def _parse_search_payload(payload: Any, *, base_url: str) -> list[FindResult] | None:
+    """Parse a JSON search payload.
+
+    Returns None when the payload shape is not recognized (caller may try HTML).
+    Returns a list (possibly empty) when a recognized results container exists.
+    """
     items: list[Any] | None = None
     if isinstance(payload, list):
         items = payload
@@ -688,8 +987,11 @@ def _parse_search_payload(payload: Any, *, base_url: str) -> list[FindResult]:
             if isinstance(value, list):
                 items = value
                 break
-    if items is None:
-        return []
+        if items is None:
+            return None
+    else:
+        return None
+
     out: list[FindResult] = []
     for item in items:
         if not isinstance(item, dict):
@@ -756,6 +1058,9 @@ def _apply_freshness_filter(
 ) -> list[FindResult]:
     if max_age_days is None:
         return results
+    # Freshness is date-only and deterministic (UTC today). The benchmark contract
+    # does not define undated/malformed-date behavior; we keep them (existing
+    # conservative/supported behavior) rather than guessing fresh/stale.
     cutoff = datetime.now(UTC).date().toordinal() - max_age_days
     filtered: list[FindResult] = []
     for item in results:
@@ -763,11 +1068,11 @@ def _apply_freshness_filter(
             filtered.append(item)
             continue
         try:
-            d = datetime.fromisoformat(item.date).date().toordinal()
+            published = datetime.fromisoformat(item.date).date().toordinal()
         except ValueError:
             filtered.append(item)
             continue
-        if d >= cutoff:
+        if published >= cutoff:
             filtered.append(item)
     return filtered
 
@@ -786,26 +1091,35 @@ async def find_results(
         )
         return FindResponse(results=_dedupe_results(results, settings.benchmark_max_find_results))
 
-    results = await _search_via_provider(request, settings, provider)
+    if provider is None:
+        # No configured provider: keep direct-URL smoke-check fallback, but do not
+        # silently treat a normal query as a successful empty search.
+        reason = (
+            "missing_api_key"
+            if (settings.search_provider == "tavily" and settings.tavily_api_key is None)
+            else "not_configured"
+        )
+        if _is_url_query(request.query):
+            logger.info(
+                "benchmark.search_provider_unavailable_url_fallback",
+                provider=settings.search_provider,
+                reason=reason,
+            )
+            results = _direct_url_query_results(request.query)
+        else:
+            logger.warning(
+                "benchmark.search_provider_failed",
+                provider=settings.search_provider,
+                error_code="search_provider_not_configured",
+                failure_category=reason,
+            )
+            raise BenchmarkEngineError("internal", "Search provider is not configured.")
+    else:
+        results = await _search_via_provider(request, settings, provider)
+        # General fallback: if the query is a URL, return it directly (useful for smoke checks).
+        if not results and _is_url_query(request.query):
+            results = _direct_url_query_results(request.query)
 
-    # General fallback: if the query is a URL, return it directly (useful for smoke checks).
-    if not results and _is_url_query(request.query):
-        try:
-            normalized = normalize_source_url(request.query).normalized
-        except SourceURLValidationError:
-            normalized = None
-        if normalized:
-            results = [
-                FindResult(
-                    url=normalized,
-                    title=_title_from_url(normalized),
-                    date=None,
-                    trust=0.5,
-                    why=_trim_why(f"Direct URL query: {normalized}", 300),
-                )
-            ]
-
-    # If no provider configured and query is not a URL, try to return empty rather than error.
     results = _apply_freshness_filter(
         results,
         request.freshness.max_age_days if request.freshness else None,

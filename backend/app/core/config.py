@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # Claim extraction (Phase 3). Gemini Flash is the approved default provider.
     llm_provider: Literal["gemini"] = "gemini"
     gemini_api_key: SecretStr | None = None
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     claim_max_answer_chars: int = Field(default=20_000, ge=100, le=100_000)
     claim_max_claims: int = Field(default=100, ge=1, le=500)

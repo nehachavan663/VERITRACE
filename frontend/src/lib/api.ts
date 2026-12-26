@@ -314,3 +314,63 @@ export async function fetchVerification(token: string, sessionId: string): Promi
   }
 }
 
+
+
+export async function deleteVerification(token: string, id: string): Promise<void> {
+  try {
+    await apiClient.delete(`/verifications/${id}`, { headers: bearerHeader(token), timeout: 15_000 })
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function listResearch(
+  token: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<import('@/types/research').ResearchListResponse> {
+  try {
+    const { data } = await apiClient.get<import('@/types/research').ResearchListResponse>('/research', {
+      headers: bearerHeader(token),
+      params: { limit: options.limit ?? 20, offset: options.offset ?? 0 },
+      signal,
+      timeout: 15_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function createResearch(token: string, question: string): Promise<import('@/types/research').ResearchDetail> {
+  try {
+    const { data } = await apiClient.post<import('@/types/research').ResearchDetail>(
+      '/research',
+      { question },
+      { headers: bearerHeader(token), timeout: 240_000 },
+    )
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function fetchResearch(token: string, id: string): Promise<import('@/types/research').ResearchDetail> {
+  try {
+    const { data } = await apiClient.get<import('@/types/research').ResearchDetail>(`/research/${id}`, {
+      headers: bearerHeader(token),
+      timeout: 20_000,
+    })
+    return data
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}
+
+export async function deleteResearch(token: string, id: string): Promise<void> {
+  try {
+    await apiClient.delete(`/research/${id}`, { headers: bearerHeader(token), timeout: 15_000 })
+  } catch (error) {
+    throw normalizeApiError(error)
+  }
+}

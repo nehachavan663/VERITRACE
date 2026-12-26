@@ -7,7 +7,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.core.config import get_settings
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -19,7 +19,7 @@ pytestmark = [
 
 
 async def test_auth_tables_constraints_and_indexes_exist_in_postgres() -> None:
-    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             tables = await connection.run_sync(lambda sync: inspect(sync).get_table_names())
@@ -85,6 +85,6 @@ async def test_auth_tables_constraints_and_indexes_exist_in_postgres() -> None:
             "ix_user_sessions_user_id",
             "ix_user_sessions_expires_at",
         } <= session_indexes
-        assert revision == "0005_verification"
+        assert revision == "0006_research"
     finally:
         await engine.dispose()

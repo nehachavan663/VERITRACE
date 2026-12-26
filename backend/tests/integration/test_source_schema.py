@@ -7,7 +7,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.core.config import get_settings
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -19,7 +19,7 @@ pytestmark = [
 
 
 async def test_source_tables_constraints_indexes_and_revision_exist_in_postgres() -> None:
-    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             tables = await connection.run_sync(lambda sync: inspect(sync).get_table_names())
@@ -134,6 +134,6 @@ async def test_source_tables_constraints_indexes_and_revision_exist_in_postgres(
             "ix_sources_status",
         } <= source_indexes
         assert "ix_source_chunks_source_id" in chunk_indexes
-        assert revision == "0005_verification"
+        assert revision == "0006_research"
     finally:
         await engine.dispose()

@@ -8,6 +8,12 @@ export type VerificationVerdict =
 
 export type EvidenceStance = 'SUPPORTS' | 'CONTRADICTS' | 'NEUTRAL'
 
+export interface EvidenceProvenance {
+  type: 'page_evidence' | 'quoted_source_mentioned'
+  mentioned_source_name: string | null
+  note: string | null
+}
+
 export interface EvidencePassage {
   id: string
   source_id: string | null
@@ -22,6 +28,7 @@ export interface EvidencePassage {
   page_end: number | null
   stance: EvidenceStance
   quote_verified: boolean
+  provenance?: EvidenceProvenance | null
 }
 
 export interface ClaimVerification {

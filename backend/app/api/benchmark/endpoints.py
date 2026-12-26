@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -35,9 +35,6 @@ router = APIRouter(tags=["benchmark"])
 logger = get_logger(__name__)
 
 
-T = TypeVar("T", bound=BaseModel)
-
-
 def _error(code: str, message: str, status_code: int = 200) -> JSONResponse:
     # Contract defines the JSON shape; it does not mandate HTTP status codes.
     # We use 200 for contract errors to avoid proxy/runner quirks, except where
@@ -48,6 +45,52 @@ def _error(code: str, message: str, status_code: int = 200) -> JSONResponse:
 
 def _json_size(content: dict[str, Any]) -> int:
     return len(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _trim_utf8_bytes(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[: max(0, max_bytes)].decode("utf-8", errors="ignore")
+
+
+def _shrink_string_field_to_fit(
+    content: dict[str, Any], field: str, max_bytes: int, *, marker: str = "\n[…truncated]"
+) -> dict[str, Any]:
+    value = content.get(field)
+    if not isinstance(value, str) or _json_size(content) <= max_bytes:
+        return content
+
+    # Binary search on UTF-8 byte budget for the string value (including marker when trimmed).
+    low, high = 0, len(value.encode("utf-8"))
+    best = marker
+    while low <= high:
+        mid = (low + high) // 2
+        candidate_text = _trim_utf8_bytes(value, mid).rstrip() + marker
+        candidate = {**content, field: candidate_text}
+        if _json_size(candidate) <= max_bytes:
+            best = candidate_text
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    content = {**content, field: best}
+    if _json_size(content) <= max_bytes:
+        return content
+
+    # Fallback: shrink without marker if the marker itself prevents fitting.
+    low, high = 0, len(value.encode("utf-8"))
+    best_plain = ""
+    while low <= high:
+        mid = (low + high) // 2
+        candidate_text = _trim_utf8_bytes(value, mid)
+        candidate = {**content, field: candidate_text}
+        if _json_size(candidate) <= max_bytes:
+            best_plain = candidate_text
+            low = mid + 1
+        else:
+            high = mid - 1
+    return {**content, field: best_plain}
 
 
 def _enforce_size(content: dict[str, Any], max_bytes: int) -> dict[str, Any]:
@@ -62,12 +105,13 @@ def _enforce_size(content: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         while trimmed["outline"] and _json_size(trimmed) > max_bytes:
             trimmed["outline"].pop()
     if isinstance(trimmed.get("content"), str) and _json_size(trimmed) > max_bytes:
-        over = _json_size(trimmed) - max_bytes
-        keep = max(0, len(trimmed["content"]) - over - 32)
-        trimmed["content"] = trimmed["content"][:keep].rstrip() + "\n[…truncated]"
+        trimmed = _shrink_string_field_to_fit(trimmed, "content", max_bytes)
     if isinstance(trimmed.get("warnings"), list):
         while trimmed["warnings"] and _json_size(trimmed) > max_bytes:
             trimmed["warnings"].pop()
+    # Final guard: if still over budget, trim content more aggressively.
+    if isinstance(trimmed.get("content"), str) and _json_size(trimmed) > max_bytes:
+        trimmed = _shrink_string_field_to_fit(trimmed, "content", max_bytes, marker="")
     return trimmed
 
 
@@ -81,7 +125,7 @@ async def _parse_json(request: Request) -> dict[str, Any]:
     return cast(dict[str, Any], body)
 
 
-def _parse_model(model: type[T], body: dict[str, Any]) -> T:
+def _parse_model[T: BaseModel](model: type[T], body: dict[str, Any]) -> T:
     try:
         return model.model_validate(body)
     except ValidationError as exc:

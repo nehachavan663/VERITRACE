@@ -273,3 +273,186 @@ def test_factory_returns_gemini_only_when_key_is_configured() -> None:
     configured = Settings(gemini_api_key="key")
     provider = create_llm_provider(configured)
     assert isinstance(provider, GeminiProvider)
+
+
+async def test_generate_structured_retries_503_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("app.providers.gemini.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("app.providers.gemini.random.uniform", lambda _a, b: b)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return httpx2.Response(503, json={"error": {"message": "high demand"}})
+        return httpx2.Response(200, json=success_body('{"claims": ["ok"]}'))
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    result = await provider.generate_structured(
+        system_instruction="s",
+        prompt="p",
+        response_schema=SCHEMA,
+        timeout_seconds=10.0,
+    )
+    assert json.loads(result) == {"claims": ["ok"]}
+    assert attempts == 3
+    assert len(sleeps) == 2
+
+
+async def test_generate_structured_exhausts_503_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = 0
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.providers.gemini.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("app.providers.gemini.random.uniform", lambda _a, b: b)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx2.Response(503, json={"error": {"message": "high demand"}})
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    with pytest.raises(ProviderUnavailableError):
+        await provider.generate_structured(
+            system_instruction="s",
+            prompt="p",
+            response_schema=SCHEMA,
+            timeout_seconds=10.0,
+        )
+    assert attempts == 3
+
+
+async def test_generate_structured_retries_429_with_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("app.providers.gemini.asyncio.sleep", fake_sleep)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx2.Response(
+                429,
+                headers={"Retry-After": "2"},
+                json={"error": {"message": "rate limited"}},
+            )
+        return httpx2.Response(200, json=success_body())
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    result = await provider.generate_structured(
+        system_instruction="s",
+        prompt="p",
+        response_schema=SCHEMA,
+        timeout_seconds=10.0,
+    )
+    assert json.loads(result) == {"claims": ["A"]}
+    assert attempts == 2
+    assert sleeps and sleeps[0] == pytest.approx(2.0, abs=0.2)
+
+
+async def test_generate_structured_does_not_retry_permanent_400() -> None:
+    attempts = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx2.Response(400, json={"error": {"message": "bad request"}})
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    with pytest.raises(ProviderResponseError) as exc_info:
+        await provider.generate_structured(
+            system_instruction="s",
+            prompt="p",
+            response_schema=SCHEMA,
+            timeout_seconds=10.0,
+        )
+    assert exc_info.value.code == "provider_request_failed"
+    assert attempts == 1
+
+
+async def test_generate_structured_maps_404_model_unavailable() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            404,
+            json={
+                "error": {
+                    "code": 404,
+                    "message": (
+                        "This model models/gemini-2.5-flash is no longer available to new users. "
+                        "Please update your code."
+                    ),
+                    "status": "NOT_FOUND",
+                }
+            },
+        )
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    with pytest.raises(ProviderResponseError) as exc_info:
+        await provider.generate_structured(
+            system_instruction="s",
+            prompt="p",
+            response_schema=SCHEMA,
+            timeout_seconds=5.0,
+        )
+    err = exc_info.value
+    assert err.code == "provider_model_unavailable"
+    assert "LLM_MODEL" in err.message
+    assert "unavailable" in err.message.lower()
+    assert API_KEY not in str(err)
+    assert "gemini-2.5-flash" not in err.message
+
+
+async def test_generate_structured_maps_generic_404() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            404, json={"error": {"code": 404, "message": "Not found", "status": "NOT_FOUND"}}
+        )
+
+    provider = GeminiProvider(
+        api_key=SecretStr(API_KEY),
+        model=MODEL,
+        transport=httpx2.MockTransport(handler),
+    )
+    with pytest.raises(ProviderResponseError) as exc_info:
+        await provider.generate_structured(
+            system_instruction="s",
+            prompt="p",
+            response_schema=SCHEMA,
+            timeout_seconds=5.0,
+        )
+    assert exc_info.value.code == "provider_request_failed"

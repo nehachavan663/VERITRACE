@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import random
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx2
 from pydantic import SecretStr
 
+from app.core.logging import get_logger
 from app.providers.base import (
     ProviderNotConfiguredError,
     ProviderRateLimitedError,
@@ -18,6 +21,10 @@ from app.providers.base import (
 )
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+logger = get_logger(__name__)
+_MAX_ATTEMPTS = 3
+_BASE_RETRY_DELAY_SECONDS = 0.5
+_MAX_RETRY_DELAY_SECONDS = 4.0
 _BLOCKED_FINISH_REASONS = {
     "SAFETY",
     "RECITATION",
@@ -81,40 +88,187 @@ class GeminiProvider:
             write=min(timeout_seconds, 10.0),
             pool=min(timeout_seconds, 10.0),
         )
-        try:
-            async with asyncio.timeout(timeout_seconds):
-                async with httpx2.AsyncClient(
-                    timeout=timeout,
-                    trust_env=False,
-                    transport=self._transport,
-                ) as client:
-                    response = await client.post(url, headers=headers, json=payload)
-        except TimeoutError as exc:
-            raise ProviderTimeoutError() from exc
-        except httpx2.TimeoutException as exc:
-            raise ProviderTimeoutError() from exc
-        except httpx2.HTTPError as exc:
-            raise ProviderUnavailableError() from exc
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        last_retryable_status: int | None = None
 
-        status_code = response.status_code
-        if status_code == 429:
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise ProviderTimeoutError()
+            try:
+                async with asyncio.timeout(remaining):
+                    async with httpx2.AsyncClient(
+                        timeout=timeout,
+                        trust_env=False,
+                        transport=self._transport,
+                    ) as client:
+                        response = await client.post(url, headers=headers, json=payload)
+            except TimeoutError as exc:
+                logger.warning(
+                    "gemini.request_timeout", error_type=type(exc).__name__, model=self._model
+                )
+                raise ProviderTimeoutError() from exc
+            except httpx2.TimeoutException as exc:
+                logger.warning(
+                    "gemini.request_timeout", error_type=type(exc).__name__, model=self._model
+                )
+                raise ProviderTimeoutError() from exc
+            except httpx2.HTTPError as exc:
+                logger.warning(
+                    "gemini.transport_error", error_type=type(exc).__name__, model=self._model
+                )
+                raise ProviderUnavailableError() from exc
+
+            status_code = response.status_code
+            safe_message = self._safe_error_message(response)
+
+            if status_code in (429, 503):
+                last_retryable_status = status_code
+                if attempt < _MAX_ATTEMPTS:
+                    delay = self._retry_delay_seconds(response, attempt, deadline)
+                    if delay is not None:
+                        logger.warning(
+                            "gemini.retrying_transient_failure",
+                            status_code=status_code,
+                            attempt=attempt,
+                            max_attempts=_MAX_ATTEMPTS,
+                            delay_seconds=round(delay, 2),
+                            model=self._model,
+                            provider_message=safe_message or None,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                # retries exhausted or no budget
+                if status_code == 429:
+                    logger.warning(
+                        "gemini.request_failed",
+                        status_code=status_code,
+                        error_code="provider_rate_limited",
+                        provider_message=safe_message or None,
+                    )
+                    raise ProviderRateLimitedError()
+                logger.warning(
+                    "gemini.request_failed",
+                    status_code=status_code,
+                    error_code="provider_unavailable",
+                    provider_message=safe_message or None,
+                )
+                raise ProviderUnavailableError()
+
+            if status_code in (401, 403):
+                logger.warning(
+                    "gemini.request_failed",
+                    status_code=status_code,
+                    error_code="provider_not_configured",
+                )
+                raise ProviderNotConfiguredError(
+                    "The AI provider rejected the configured credentials."
+                )
+            if status_code >= 500:
+                logger.warning(
+                    "gemini.request_failed",
+                    status_code=status_code,
+                    error_code="provider_unavailable",
+                    provider_message=safe_message or None,
+                )
+                raise ProviderUnavailableError()
+            if status_code == 404:
+                body_message = safe_message.lower()
+                if (
+                    "model" in body_message and "not found" in body_message
+                ) or "no longer available" in body_message:
+                    logger.warning(
+                        "gemini.request_failed",
+                        status_code=status_code,
+                        error_code="provider_model_unavailable",
+                        provider_message=safe_message or None,
+                    )
+                    raise ProviderResponseError(
+                        "The configured Gemini model is unavailable for this API key or project. "
+                        "Set LLM_MODEL to an available Gemini model and restart the backend.",
+                        code="provider_model_unavailable",
+                    )
+                logger.warning(
+                    "gemini.request_failed",
+                    status_code=status_code,
+                    error_code="provider_request_failed",
+                    provider_message=safe_message or None,
+                )
+                raise ProviderResponseError(
+                    "The AI provider endpoint or model was not found. "
+                    "Check LLM_MODEL configuration.",
+                    code="provider_request_failed",
+                )
+            if status_code >= 400:
+                logger.warning(
+                    "gemini.request_failed",
+                    status_code=status_code,
+                    error_code="provider_request_failed",
+                    provider_message=safe_message or None,
+                )
+                raise ProviderResponseError(
+                    "The AI provider rejected the extraction request.",
+                    code="provider_request_failed",
+                )
+
+            try:
+                body = response.json()
+            except ValueError as exc:
+                raise ProviderResponseError() from exc
+
+            return self._extract_text(body)
+
+        # Defensive fallback (loop should always return/raise).
+        if last_retryable_status == 429:
             raise ProviderRateLimitedError()
-        if status_code in (401, 403):
-            raise ProviderNotConfiguredError("The AI provider rejected the configured credentials.")
-        if status_code >= 500:
-            raise ProviderUnavailableError()
-        if status_code >= 400:
-            raise ProviderResponseError(
-                "The AI provider rejected the extraction request.",
-                code="provider_request_failed",
-            )
+        raise ProviderUnavailableError()
 
+    @staticmethod
+    def _retry_delay_seconds(
+        response: httpx2.Response, attempt: int, deadline: float
+    ) -> float | None:
+        """Bounded exponential backoff with jitter, honoring Retry-After when safe."""
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0.05:
+            return None
+        retry_after = response.headers.get("Retry-After")
+        delay: float | None = None
+        if retry_after:
+            value = retry_after.strip()
+            if value.isdigit():
+                delay = float(int(value))
+            else:
+                try:
+                    dt = parsedate_to_datetime(value)
+                    delay = dt.timestamp() - asyncio.get_running_loop().time()
+                except Exception:
+                    delay = None
+        if delay is None:
+            base = min(_MAX_RETRY_DELAY_SECONDS, _BASE_RETRY_DELAY_SECONDS * (2 ** (attempt - 1)))
+            delay = random.uniform(0, base)
+        # Cap by configured max and remaining budget (leave a small margin for request).
+        delay = max(0.0, min(delay, _MAX_RETRY_DELAY_SECONDS, remaining - 0.05))
+        if delay <= 0:
+            return None
+        return delay
+
+    @staticmethod
+    def _safe_error_message(response: httpx2.Response) -> str:
+        """Extract a non-sensitive provider error message for diagnostics."""
         try:
             body = response.json()
-        except ValueError as exc:
-            raise ProviderResponseError() from exc
-
-        return self._extract_text(body)
+        except ValueError:
+            return ""
+        if not isinstance(body, dict):
+            return ""
+        error = body.get("error")
+        if not isinstance(error, dict):
+            return ""
+        message = error.get("message")
+        if isinstance(message, str):
+            # Keep only a short, sanitized snippet; never include credentials.
+            return " ".join(message.split())[:300]
+        return ""
 
     @staticmethod
     def _extract_text(body: object) -> str:

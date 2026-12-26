@@ -700,3 +700,17 @@ async def get_owned_claim_verification(
             VerificationSession.user_id == user_id,
         )
     )
+
+
+async def delete_owned_verification(db: AsyncSession, user_id: UUID, session_id: UUID) -> bool:
+    session = await db.scalar(
+        select(VerificationSession).where(
+            VerificationSession.id == session_id,
+            VerificationSession.user_id == user_id,
+        )
+    )
+    if session is None:
+        return False
+    await db.delete(session)
+    await db.commit()
+    return True

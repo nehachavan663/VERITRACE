@@ -345,3 +345,30 @@ async def test_connection_falls_back_to_next_validated_address() -> None:
     )
     assert document.body == b"ok"
     assert attempts == [PUBLIC_IP, SECOND_IP]
+
+
+async def test_fetches_when_dns_returns_nat64_public_and_ipv4() -> None:
+    captured: list[httpx2.Request] = []
+
+    async def resolver(host: str, port: int) -> tuple[str, ...]:
+        return ("64:ff9b::c000:42a1", PUBLIC_IP)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(request)
+        return httpx2.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            content=b"<html><body>NASA</body></html>",
+        )
+
+    document = await fetch_source(
+        normalize_source_url("https://science.nasa.gov/solar-system/jupiter/"),
+        make_settings(),
+        resolver=resolver,
+        transport=httpx2.MockTransport(handler),
+    )
+
+    assert document.final_url == "https://science.nasa.gov/solar-system/jupiter/"
+    assert document.body == b"<html><body>NASA</body></html>"
+    # Fetcher tries validated addresses in order; first is NAT64.
+    assert captured[0].url.host == "64:ff9b::c000:42a1"

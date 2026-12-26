@@ -17,12 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.api.dependencies import get_claim_provider
-from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.source import Source, SourceStatus
 from app.models.source_chunk import SourceChunk
 from app.models.user import User
 from app.services import source_ingestion
+from tests.integration.conftest import resolve_test_database_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -110,8 +110,7 @@ class VerificationContext:
 
 @pytest.fixture
 async def ctx(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[VerificationContext]:
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(resolve_test_database_url(), poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
