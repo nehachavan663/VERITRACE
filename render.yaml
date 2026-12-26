@@ -1,0 +1,24 @@
+# Render Blueprint for the VERITRACE API.
+# Create the Neon database separately and paste its connection string when
+# Render prompts for the two `sync: false` variables.
+services:
+  - type: web
+    name: veritrace-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DEBUG
+        value: "false"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false

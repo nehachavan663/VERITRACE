@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader Variable", ui-serif, Georgia, serif;
+
+  --color-ink: #12251c;
+  --color-ink-deep: #102019;
+  --color-ink-muted: #5c6b62;
+  --color-paper: #f3f0e7;
+  --color-surface: #fbfaf6;
+  --color-line: #dedfd5;
+  --color-brand: #14644b;
+  --color-brand-soft: #dcefe4;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-paper);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid #2b8a67;
+    outline-offset: 3px;
+  }
+
+  ::selection {
+    background: #bfe3d2;
+    color: var(--color-ink-deep);
+  }
+}
+
+@layer utilities {
+  .bg-paper-dots {
+    background-image: radial-gradient(rgba(18, 37, 28, 0.11) 0.7px, transparent 0.7px);
+    background-size: 18px 18px;
+  }
+
+  .font-serif {
+    font-optical-sizing: auto;
+  }
+}

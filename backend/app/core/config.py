@@ -1,0 +1,110 @@
+"""Application configuration, loaded from environment variables and ``.env``."""
+
+from functools import lru_cache
+from typing import Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["development", "test", "production"]
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the VERITRACE API.
+
+    Every value can be overridden with an environment variable of the same name.
+    Values in ``backend/.env`` are used as defaults for local development.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = "VERITRACE API"
+    app_version: str = "0.1.0"
+    environment: Environment = "development"
+    debug: bool = False
+    api_v1_prefix: str = "/api/v1"
+    log_level: str = "INFO"
+
+    # Database
+    database_url: str = "postgresql+asyncpg://veritrace:veritrace@localhost:5432/veritrace"
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_pool_timeout: int = Field(default=10, ge=1, le=60)
+    db_connect_timeout: int = Field(default=5, ge=1, le=30)
+
+    # CORS: comma-separated list of allowed browser origins.
+    cors_origins: str = "http://localhost:5173,http://localhost:4173"
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        """Accept common PostgreSQL URL forms and select the asyncpg driver.
+
+        Managed providers (Neon, Render) often hand out libpq-style URLs with
+        ``sslmode`` and ``channel_binding`` query parameters. asyncpg expects
+        ``ssl`` and does not implement channel binding, so those parameters are
+        translated here. TLS itself is still required when ``sslmode=require``
+        was present.
+        """
+        url = value.strip()
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                url = "postgresql+asyncpg://" + url[len(prefix) :]
+                break
+        if not url.startswith("postgresql+asyncpg://"):
+            raise ValueError(
+                "DATABASE_URL must start with postgresql+asyncpg://, postgresql://, or postgres://"
+            )
+
+        parts = urlsplit(url)
+        if not parts.query:
+            return url
+
+        query: list[tuple[str, str]] = []
+        has_explicit_ssl = any(key == "ssl" for key, _ in parse_qsl(parts.query))
+        for key, val in parse_qsl(parts.query, keep_blank_values=True):
+            if key == "channel_binding":
+                continue
+            if key == "sslmode":
+                if not has_explicit_ssl:
+                    query.append(("ssl", val))
+                continue
+            query.append((key, val))
+
+        return urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+        )
+
+    @field_validator("log_level")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @field_validator("cors_origins")
+    @classmethod
+    def normalize_cors_origins(cls, value: str) -> str:
+        return value.strip()
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Return configured origins as a clean list, without trailing slashes."""
+        return [
+            origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()
+        ]
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the process-wide settings instance."""
+    return Settings()
