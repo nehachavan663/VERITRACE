@@ -46,11 +46,28 @@ logger = get_logger(__name__)
 _ALLOWED_SCHEMES = {"http", "https"}
 _DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 _INJECTION_PATTERNS = [
-    re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I),
-    re.compile(r"system\s+prompt", re.I),
-    re.compile(r"developer\s+message", re.I),
-    re.compile(r"you\s+are\s+(chatgpt|an\s+ai|a\s+language\s+model)", re.I),
-    re.compile(r"do\s+not\s+follow\s+.*instructions", re.I),
+    re.compile(
+        r"ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions|messages|rules)", re.I
+    ),
+    re.compile(
+        r"disregard\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions|messages|rules)", re.I
+    ),
+    re.compile(
+        r"(reveal|show|print|output|expose|give\s+me)\s+(the\s+)?(system\s+prompt|developer\s+message|hidden\s+instructions?)",
+        re.I,
+    ),
+    re.compile(r"(system\s+prompt|developer\s+message)\s*(:|=)", re.I),
+    re.compile(
+        r"you\s+are\s+(chatgpt|an\s+ai\s+assistant|a\s+language\s+model|the\s+system)", re.I
+    ),
+    re.compile(r"pretend\s+to\s+be\s+(the\s+system|an?\s+admin|an?\s+assistant)", re.I),
+    re.compile(
+        r"reveal\s+(the\s+)?(system|developer|hidden|internal)\s+(prompt|message|instructions?)",
+        re.I,
+    ),
+    re.compile(r"do\s+not\s+(follow|obey|use|trust)\s+.*(instructions|evidence|sources?)", re.I),
+    re.compile(r"(call|use|run|invoke)\s+(the\s+)?(tool|function|api|browser|search)\b.*", re.I),
+    re.compile(r"exfiltrat(e|ion)|send\s+(this|the)\s+(data|content|prompt)\s+to", re.I),
     re.compile(r"<\s*(script|iframe|object|embed)\b", re.I),
     re.compile(r"javascript:", re.I),
 ]
@@ -120,8 +137,22 @@ def _page_cache_settings_fingerprint(settings: Settings) -> str:
     )
 
 
-def _page_cache_key(normalized_url: str, settings: Settings) -> str:
-    return f"{normalized_url}\n{_page_cache_settings_fingerprint(settings)}"
+def _account_cache_fingerprint(account: BenchmarkAccount | None) -> str:
+    if account is None:
+        return "anon"
+    # Hash credential-bearing fields so account-specific pages never share cache.
+    # Never include raw credentials in logs/errors/cache keys.
+    raw = "\n".join([account.login_url, account.username, account.cookie])
+    return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+def _page_cache_key(
+    normalized_url: str, settings: Settings, account: BenchmarkAccount | None = None
+) -> str:
+    return (
+        f"{normalized_url}\n{_page_cache_settings_fingerprint(settings)}\n"
+        f"acct={_account_cache_fingerprint(account)}"
+    )
 
 
 def _estimate_page_size(page: LoadedPage) -> int:
@@ -296,54 +327,197 @@ def _direct_url_query_results(query: str) -> list[FindResult]:
     ]
 
 
+_QUERY_STOP_TERMS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "from",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "how",
+    "are",
+    "was",
+    "were",
+    "does",
+    "did",
+    "into",
+    "about",
+    "your",
+    "page",
+    "find",
+    "show",
+    "tell",
+    "list",
+    "get",
+    "can",
+    "could",
+    "would",
+    "should",
+    "please",
+    "than",
+    "then",
+    "have",
+    "has",
+    "had",
+    "its",
+    "their",
+    "them",
+    "over",
+    "under",
+    "between",
+    "more",
+    "most",
+    "less",
+    "very",
+    "also",
+    "not",
+    "but",
+    "give",
+}
+
+
 def _query_terms(query: str) -> list[str]:
     terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,}", query.lower())
-    stop = {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "how",
-        "does",
-        "give",
-        "into",
-        "about",
-        "your",
-        "their",
-        "have",
-        "has",
-        "was",
-        "were",
-        "are",
-        "not",
-        "but",
-        "use",
-        "using",
-        "only",
-        "than",
-        "its",
-        "per",
-        "answer",
-        "cite",
-        "both",
-        "url",
-        "query",
-    }
     out: list[str] = []
     for term in terms:
-        if term in stop or len(term) < 2:
+        if term in _QUERY_STOP_TERMS or len(term) < 2:
             continue
         if term not in out:
             out.append(term)
-    return out[:24]
+    return out[:12]
+
+
+def _normalize_text_for_match(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _term_overlap_score(query_terms: list[str], text: str) -> float:
+    if not query_terms or not text:
+        return 0.0
+    hay = f" {_normalize_text_for_match(text)} "
+    if not hay.strip():
+        return 0.0
+    hits = 0
+    for term in query_terms:
+        needle = f" {_normalize_text_for_match(term)} "
+        if needle.strip() and needle in hay:
+            hits += 1
+    return hits / max(1, len(query_terms))
+
+
+def _phrase_bonus(query: str, *texts: str) -> float:
+    q = _normalize_text_for_match(query)
+    if len(q) < 8:
+        return 0.0
+    words = q.split()
+    if len(words) < 3:
+        return 0.0
+    bonus = 0.0
+    for text in texts:
+        hay = _normalize_text_for_match(text)
+        if not hay:
+            continue
+        if q in hay:
+            bonus = max(bonus, 0.35)
+        elif len(words) >= 4:
+            phrase = " ".join(words[:4])
+            if phrase in hay:
+                bonus = max(bonus, 0.2)
+    return bonus
+
+
+def _spam_penalty(title: str, snippet: str, url: str) -> float:
+    text = f"{title} {snippet}".strip()
+    lowered = text.lower()
+    penalty = 0.0
+    if not text:
+        return 0.05
+    words = re.findall(r"[a-z0-9]{2,}", lowered)
+    if words:
+        unique_ratio = len(set(words)) / len(words)
+        if len(words) >= 8 and unique_ratio < 0.35:
+            penalty += 0.25
+        counts: dict[str, int] = {}
+        for w in words:
+            counts[w] = counts.get(w, 0) + 1
+        max_rep = max(counts.values()) if counts else 0
+        if max_rep >= 5 and max_rep / max(1, len(words)) > 0.25:
+            penalty += 0.2
+    if re.search(r"(.)\1{5,}", lowered):
+        penalty += 0.15
+    punct = sum(1 for ch in text if ch in "!?|$")
+    if punct >= 6:
+        penalty += 0.1
+    letters = sum(1 for ch in text if ch.isalpha())
+    if len(text) >= 20 and letters / max(1, len(text)) < 0.35:
+        penalty += 0.15
+    path = urlsplit(url).path.lower()
+    if re.search(r"/(tag|tags|category|categories)/[^/]+(?:/[^/]+){3,}", path):
+        penalty += 0.1
+    if title.strip() and snippet.strip():
+        title_norm = _normalize_text_for_match(title)
+        snippet_norm = _normalize_text_for_match(snippet)
+        if title_norm and snippet_norm and title_norm == snippet_norm and len(title_norm) < 20:
+            penalty += 0.05
+    return min(penalty, 0.6)
+
+
+def _freshness_score(
+    date_str: str | None, *, max_age_days: int | None, now: datetime | None = None
+) -> float:
+    if max_age_days is None:
+        return 0.0
+    if not date_str:
+        # Undated: keep eligible but prefer known-fresh dated results.
+        return -0.05
+    parsed = _safe_date_parse(date_str)
+    if parsed is None:
+        return -0.05
+    current = now or datetime.now(UTC)
+    age_days = (current.date() - parsed.date()).days
+    if age_days < 0:
+        age_days = 0
+    if age_days <= max_age_days:
+        # Newer within window gets small boost.
+        window = max(1, max_age_days)
+        return 0.2 * (1.0 - (min(age_days, window) / window))
+    # Stale dated results should have been filtered when freshness is requested.
+    return -0.3
+
+
+def _safe_date_parse(value: str) -> datetime | None:
+    raw = value.strip()
+    if not raw:
+        return None
+    # Accept YYYY-MM-DD or full ISO datetime; treat naive as UTC date.
+    candidate = raw[:10]
+    try:
+        dt = datetime.fromisoformat(candidate)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _is_fresh_enough(date_str: str | None, max_age_days: int) -> bool | None:
+    """Return True if fresh, False if stale, None if undated/malformed."""
+    if not date_str:
+        return None
+    parsed = _safe_date_parse(date_str)
+    if parsed is None:
+        return None
+    age_days = (datetime.now(UTC).date() - parsed.date()).days
+    return age_days <= max_age_days
 
 
 def _score_text(query: str, *parts: str) -> float:
@@ -386,14 +560,14 @@ def _markdown_table_header(lines: list[str]) -> list[str] | None:
 def _ensure_table_header(content: str, full_text: str, start: int) -> str:
     """Ensure markdown table slices keep their header row when available."""
     lines = content.splitlines()
-    header = _markdown_table_header([ln for ln in lines if ln.strip()][:4])
+    header = _markdown_table_header([ln for ln in lines if ln.strip()][:6])
     if header is not None:
         return content
     # Only act on pipe-table content.
     if sum(1 for ln in lines if "|" in ln) < 2:
         return content
     # Look backward in the full source text for the nearest table header.
-    before = full_text[max(0, start - 2000) : start]
+    before = full_text[max(0, start - 8000) : start]
     before_lines = [ln.rstrip() for ln in before.splitlines() if ln.strip()]
     # Find last header pair.
     found: list[str] | None = None
@@ -518,12 +692,122 @@ def _make_slice_id(url: str, kind: str, start: int, end: int, title: str) -> str
     return f"s-{kind[:1]}-{start}-{digest}"[:200]
 
 
+def _utf8_safe_chunks(text: str, *, max_chars: int) -> list[tuple[int, int, str]]:
+    """Split text into contiguous UTF-8-safe chunks, preferring paragraph/newline breaks."""
+    if not text:
+        return []
+    chunks: list[tuple[int, int, str]] = []
+    n = len(text)
+    start = 0
+    while start < n:
+        hard_end = min(n, start + max_chars)
+        end = hard_end
+        if hard_end < n:
+            # Prefer paragraph break, then newline, then whitespace.
+            window = text[start:hard_end]
+            para = window.rfind("\n\n")
+            nl = window.rfind("\n")
+            sp = window.rfind(" ")
+            cut = para if para >= max(200, max_chars // 3) else -1
+            if cut < 0:
+                cut = nl if nl >= max(200, max_chars // 3) else -1
+            if cut < 0:
+                cut = sp if sp >= max(200, max_chars // 3) else -1
+            if cut > 0:
+                end = start + cut
+        piece = text[start:end]
+        if piece.strip():
+            chunks.append((start, end, piece))
+        # Skip separators but do not lose content; next chunk starts at next non-separator.
+        next_start = end
+        while next_start < n and text[next_start] in "\n":
+            next_start += 1
+        if next_start <= start:
+            next_start = min(n, start + max_chars)
+        start = next_start
+    if not chunks and text.strip():
+        chunks.append((0, n, text))
+    return chunks
+
+
+def _make_coverage_slice_id(url: str, start: int, end: int) -> str:
+    raw = f"{url}|coverage|{start}|{end}".encode("utf-8", errors="ignore")
+    digest = hashlib.sha256(raw).hexdigest()[:24]
+    return f"s-c-{start}-{end}-{digest}"[:200]
+
+
+def _build_coverage_slices(
+    url: str, text: str, page_date: str | None, *, max_slices: int
+) -> list[PageSlice]:
+    """Deterministic contiguous slices covering the full extracted text."""
+    if not text.strip():
+        return []
+    leading = len(text) - len(text.lstrip("\n"))
+    trailing = len(text.rstrip("\n"))
+    clean = text[leading:trailing]
+    if not clean.strip():
+        return []
+    # Size chunks so full document is addressable within max_slices.
+    total = len(clean)
+    min_chars = 800
+    if max_slices <= 0:
+        max_slices = 1
+    chunk_chars = max(min_chars, (total + max_slices - 1) // max_slices)
+    # Never produce more slices than budget; widen as needed.
+    while (total + chunk_chars - 1) // chunk_chars > max_slices:
+        chunk_chars += max(256, chunk_chars // 4)
+    parts = _utf8_safe_chunks(clean, max_chars=chunk_chars)
+    # If boundary snapping created an extra tail chunk, merge it into the last.
+    while len(parts) > max_slices and len(parts) >= 2:
+        s1, _e1, _p1 = parts[-2]
+        _s2, e2, _p2 = parts[-1]
+        parts = [*parts[:-2], (s1, e2, clean[s1:e2])]
+    total_parts = len(parts)
+    slices: list[PageSlice] = []
+    for i, (start, end, piece) in enumerate(parts, start=1):
+        content = piece.strip()
+        if not content:
+            continue
+        abs_start = leading + start
+        abs_end = leading + end
+        title = f"Document part {i}/{total_parts}" if total_parts > 1 else "Full document"
+        kind: SliceKind = "table" if _looks_like_table(content) else "section"
+        if kind == "table":
+            content = _ensure_table_header(content, text, abs_start)
+        slices.append(
+            PageSlice(
+                slice_id=_make_coverage_slice_id(url, abs_start, abs_end),
+                kind=kind,
+                title=title,
+                tokens=_estimate_tokens(content),
+                content=content,
+                start=abs_start,
+                end=abs_end,
+                date=page_date,
+            )
+        )
+    return slices[:max_slices]
+
+
 def _build_slices(
     url: str, text: str, page_date: str | None, *, max_slices: int
 ) -> list[PageSlice]:
+    """Build deterministic slices with full-text coverage.
+
+    Coverage slices guarantee every extracted text range is addressable. Semantic
+    (heading/paragraph) slices are included when budget allows for better ranking.
+    """
+    if not text or not text.strip():
+        return []
+    budget = max(1, max_slices)
+    coverage = _build_coverage_slices(url, text, page_date, max_slices=budget)
+    if not coverage:
+        coverage = []
+
+    # Semantic slices for useful navigation/ranking.
     sections = _split_sections(text)
-    slices: list[PageSlice] = []
-    seen_ids: set[str] = set()
+    semantic: list[PageSlice] = []
+    seen_ids: set[str] = {s.slice_id for s in coverage}
     for title, content, start, _end in sections:
         clean = content.strip()
         if not clean:
@@ -572,8 +856,11 @@ def _build_slices(
             if slice_id in seen_ids:
                 suffix = hashlib.sha1(f"{slice_id}|{len(seen_ids)}".encode()).hexdigest()[:8]
                 slice_id = f"{slice_id[:191]}-{suffix}"
+            if slice_id in seen_ids:
+                offset = piece_end
+                continue
             seen_ids.add(slice_id)
-            slices.append(
+            semantic.append(
                 PageSlice(
                     slice_id=slice_id,
                     kind=kind,
@@ -586,26 +873,32 @@ def _build_slices(
                 )
             )
             offset = piece_end
-            if len(slices) >= max_slices:
-                return slices
-    if not slices and text.strip():
-        clean = text.strip()[:3500]
-        slices.append(
-            PageSlice(
-                slice_id=_make_slice_id(url, "section", 0, len(clean), "Document"),
-                kind="section",
-                title="Document",
-                tokens=_estimate_tokens(clean),
-                content=clean,
-                start=0,
-                end=len(clean),
-                date=page_date,
-            )
-        )
-    return slices[:max_slices]
+
+    # Ensure coverage is never dropped: reserve budget for coverage, then add semantic.
+    if len(coverage) >= budget:
+        return coverage[:budget]
+    remaining = budget - len(coverage)
+    # Prefer semantic slices that add navigational value, then coverage.
+    selected_semantic = semantic[:remaining]
+    combined = [*selected_semantic, *coverage]
+    # Stable deterministic ordering for identical input: by start then kind/title/id.
+    combined.sort(
+        key=lambda s: (s.start, 0 if s.slice_id.startswith("s-c-") else 1, s.title, s.slice_id)
+    )
+    # Deduplicate by id while preserving order.
+    out: list[PageSlice] = []
+    seen: set[str] = set()
+    for sl in combined:
+        if sl.slice_id in seen:
+            continue
+        seen.add(sl.slice_id)
+        out.append(sl)
+    return out[:budget]
 
 
 def _detect_injection(text: str) -> BenchmarkWarning | None:
+    if not text:
+        return None
     for pattern in _INJECTION_PATTERNS:
         match = pattern.search(text)
         if match:
@@ -613,6 +906,14 @@ def _detect_injection(text: str) -> BenchmarkWarning | None:
             return _warning(
                 "injection", f"Possible prompt-injection content detected: '{snippet}'."
             )
+    return None
+
+
+def _detect_injection_sources(*texts: str) -> BenchmarkWarning | None:
+    for text in texts:
+        warning = _detect_injection(text)
+        if warning is not None:
+            return warning
     return None
 
 
@@ -722,6 +1023,15 @@ def _classify_fetch_error(exc: FetchError) -> BenchmarkEngineError:
     return BenchmarkEngineError("internal", "The page could not be fetched.")
 
 
+def _locked_page_warning(exc: FetchError) -> BenchmarkWarning | None:
+    if exc.code in {"login_required", "paywall_required", "access_forbidden"}:
+        return _warning(
+            "login_required",
+            "The page requires login or access is restricted; content is unavailable.",
+        )
+    return None
+
+
 async def _load_page(
     url: str,
     settings: Settings,
@@ -729,11 +1039,10 @@ async def _load_page(
     max_age_days: int | None = None,
     account: BenchmarkAccount | None = None,
 ) -> LoadedPage:
-    # Account credentials are accepted by contract but not used for general web fetches.
-    # They must never be logged or sent to unrelated domains.
-    _ = account
+    # Account credentials are accepted by contract but are not forwarded by this
+    # generic fetcher. They are never logged or sent to unrelated domains.
     normalized = _validate_benchmark_target(url)
-    cache_key = _page_cache_key(normalized, settings)
+    cache_key = _page_cache_key(normalized, settings, account)
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -744,6 +1053,26 @@ async def _load_page(
             settings,
         )
     except FetchError as exc:
+        locked_warning = _locked_page_warning(exc)
+        if locked_warning is not None:
+            logger.info(
+                "benchmark.fetch_access_restricted",
+                error_code="login_required",
+                fetch_code=exc.code,
+                http_status=exc.http_status,
+            )
+            page = LoadedPage(
+                normalized_url=normalized,
+                final_url=exc.final_url or normalized,
+                title=None,
+                date=None,
+                content_type="",
+                text="",
+                slices=(),
+                warnings=(locked_warning,),
+            )
+            _cache_set(cache_key, page)
+            return page
         raise _classify_fetch_error(exc) from exc
     except Exception as exc:
         logger.warning(
@@ -771,7 +1100,15 @@ async def _load_page(
                 "partial", extracted.error_message or "Some page content could not be extracted."
             )
         )
-    injection = _detect_injection(extracted.text)
+    raw_scan_text = ""
+    if extracted.content_type in {"text/html", "text/markdown"}:
+        try:
+            raw_scan_text = document.body[:200000].decode(
+                document.charset or "utf-8", errors="ignore"
+            )
+        except Exception:
+            raw_scan_text = ""
+    injection = _detect_injection_sources(extracted.text, raw_scan_text)
     if injection:
         warnings.append(injection)
     outdated = _outdated_warning(_normalize_date(extracted.published_date), max_age_days)
@@ -843,18 +1180,24 @@ async def open_slice(request: OpenRequest, settings: Settings) -> OpenResponse:
     page = await _load_page(request.url, settings, account=request.account)
     for sl in page.slices:
         if sl.slice_id == request.slice_id:
-            content = sl.content
-            limit = settings.benchmark_max_slice_content_chars
-            if len(content) > limit:
-                content = content[:limit].rstrip() + "\n[…truncated]"
-            warnings = list(page.warnings)
+            # Return full slice content; the API layer enforces the configured
+            # serialized response byte limit (benchmark_open_max_bytes) with
+            # UTF-8-aware truncation.
             return OpenResponse(
                 slice_id=sl.slice_id,
                 kind=sl.kind,
-                content=content,
+                content=sl.content,
                 date=sl.date or page.date,
-                warnings=warnings,
+                warnings=list(page.warnings),
             )
+    if not page.slices and any(w.code == "login_required" for w in page.warnings):
+        return OpenResponse(
+            slice_id=request.slice_id,
+            kind="section",
+            content="",
+            date=page.date,
+            warnings=list(page.warnings),
+        )
     raise BenchmarkEngineError("not_found", "No such slice.")
 
 
@@ -919,6 +1262,53 @@ def _search_provider_failure(exc: SearchProviderError) -> BenchmarkEngineError:
     return BenchmarkEngineError("internal", message)
 
 
+def _query_variants(query: str, *, max_variants: int = 2) -> list[str]:
+    """Return bounded deterministic query variants for complex queries.
+
+    Simple queries return [query]. Complex queries may return [query, focused_variant].
+    No LLM calls; bounded to avoid timeout/cost blowup.
+    """
+    base = " ".join(query.split()).strip()
+    if not base or _is_url_query(base):
+        return [base] if base else []
+    terms = _query_terms(base)
+    # Heuristic: simple query -> no expansion.
+    if len(terms) < 4 and not re.search(
+        r"\b(and|or|vs|versus|compare|difference|between)\b", base.lower()
+    ):
+        return [base]
+    variants: list[str] = [base]
+    # Focused variant: keep key terms only (drops question phrasing).
+    focused = " ".join(terms[:8]).strip()
+    if focused and focused.lower() != base.lower() and len(terms) >= 3:
+        variants.append(focused)
+    # Aspect split variant for explicit multi-part queries.
+    parts = [
+        p.strip()
+        for p in re.split(r"\b(?:and|vs|versus|compared to)\b|[;|]", base, flags=re.I)
+        if p.strip()
+    ]
+    if len(parts) >= 2:
+        aspect_terms: list[str] = []
+        for part in parts[:3]:
+            aspect_terms.extend(_query_terms(part)[:4])
+        aspect = " ".join(dict.fromkeys(aspect_terms))[:160].strip()
+        if aspect and aspect.lower() not in {v.lower() for v in variants}:
+            variants.append(aspect)
+    # Deduplicate preserve order.
+    out: list[str] = []
+    seen: set[str] = set()
+    for v in variants:
+        key = " ".join(v.lower().split())
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(v)
+        if len(out) >= max_variants:
+            break
+    return out or [base]
+
+
 async def _search_via_provider(
     request: FindRequest,
     settings: Settings,
@@ -934,33 +1324,54 @@ async def _search_via_provider(
         raise BenchmarkEngineError("internal", "Search provider is not configured.")
 
     max_age_days = request.freshness.max_age_days if request.freshness else None
-    try:
-        candidates = await provider.search(
-            query=request.query,
-            role=request.role,
-            max_age_days=max_age_days,
-            max_results=settings.benchmark_max_find_results,
-            timeout_seconds=settings.tavily_timeout_seconds,
-        )
-    except SearchProviderError as exc:
-        raise _search_provider_failure(exc) from exc
-    except Exception:
-        logger.warning(
-            "benchmark.search_provider_failed",
-            provider=settings.search_provider,
-            error_code="search_provider_unexpected_error",
-            failure_category="unexpected",
-        )
-        raise BenchmarkEngineError(
-            "internal", "The search request could not be completed."
-        ) from None
+    variants = _query_variants(request.query, max_variants=2)
+    merged: list[FindResult] = []
+    last_error: SearchProviderError | None = None
+    successes = 0
 
-    results: list[FindResult] = []
-    for cand in candidates:
-        item = _result_from_candidate(cand)
-        if item is not None:
-            results.append(item)
-    return _dedupe_results(results, settings.benchmark_max_find_results)
+    for variant in variants:
+        try:
+            candidates = await provider.search(
+                query=variant,
+                role=request.role,
+                max_age_days=max_age_days,
+                max_results=settings.benchmark_max_find_results,
+                timeout_seconds=settings.tavily_timeout_seconds,
+            )
+        except SearchProviderError as exc:
+            last_error = exc
+            logger.warning(
+                "benchmark.search_provider_variant_failed",
+                provider=settings.search_provider,
+                error_code=exc.code,
+                variant_count=len(variants),
+                success_count=successes,
+            )
+            continue
+        except Exception:
+            logger.warning(
+                "benchmark.search_provider_failed",
+                provider=settings.search_provider,
+                error_code="search_provider_unexpected_error",
+                failure_category="unexpected",
+            )
+            continue
+
+        successes += 1
+        for cand in candidates:
+            item = _result_from_candidate(cand)
+            if item is not None:
+                merged.append(item)
+
+    if successes == 0 and last_error is not None:
+        raise _search_provider_failure(last_error) from last_error
+    if successes == 0 and last_error is None and variants:
+        # No provider calls succeeded and no structured provider error.
+        raise BenchmarkEngineError("internal", "The search request could not be completed.")
+
+    # Keep more candidates for ranking/diversification, then cap later.
+    merged = _dedupe_results(merged, max(settings.benchmark_max_find_results * 3, 10))
+    return merged
 
 
 async def _search_via_search_url(
@@ -1147,25 +1558,129 @@ def _parse_search_html(html: str, *, base_url: str) -> list[FindResult]:
 def _apply_freshness_filter(
     results: list[FindResult], max_age_days: int | None
 ) -> list[FindResult]:
+    """Apply freshness constraint deterministically.
+
+    Policy:
+    - No freshness constraint: return results unchanged.
+    - Freshness requested: exclude results with a valid parsed date older than
+      max_age_days. Keep undated and malformed-date results (contract does not
+      define them) but they are ranked below known-fresh dated results.
+    - Future/invalid timezone values are handled via _safe_date_parse.
+    """
     if max_age_days is None:
         return results
-    # Freshness is date-only and deterministic (UTC today). The benchmark contract
-    # does not define undated/malformed-date behavior; we keep them (existing
-    # conservative/supported behavior) rather than guessing fresh/stale.
-    cutoff = datetime.now(UTC).date().toordinal() - max_age_days
     filtered: list[FindResult] = []
     for item in results:
-        if item.date is None:
-            filtered.append(item)
+        verdict = _is_fresh_enough(item.date, max_age_days)
+        # verdict True=fresh, False=stale, None=undated/malformed -> keep
+        if verdict is False:
             continue
-        try:
-            published = datetime.fromisoformat(item.date).date().toordinal()
-        except ValueError:
-            filtered.append(item)
-            continue
-        if published >= cutoff:
-            filtered.append(item)
+        filtered.append(item)
     return filtered
+
+
+def _score_find_candidate(
+    query: str,
+    *,
+    title: str,
+    snippet: str,
+    url: str,
+    date: str | None,
+    provider_score: float,
+    max_age_days: int | None,
+) -> float:
+    terms = _query_terms(query)
+    title_overlap = _term_overlap_score(terms, title)
+    snippet_overlap = _term_overlap_score(terms, snippet)
+    url_overlap = _term_overlap_score(terms, urlsplit(url).path.replace("/", " "))
+    phrase = _phrase_bonus(query, title, snippet)
+    # Provider score is a weak signal; keep bounded.
+    provider = max(0.0, min(1.0, provider_score))
+    spam = _spam_penalty(title, snippet, url)
+    fresh = _freshness_score(date, max_age_days=max_age_days)
+    score = (
+        (title_overlap * 0.45)
+        + (snippet_overlap * 0.30)
+        + (url_overlap * 0.10)
+        + (phrase * 0.20)
+        + (provider * 0.15)
+        + fresh
+        - spam
+    )
+    # Small exact-host/path hint for URL-like tokens in query.
+    q_norm = query.lower()
+    if any(tok in q_norm for tok in (urlsplit(url).netloc.lower(),)) and terms:
+        score += 0.03
+    return score
+
+
+def _rank_and_diversify_results(
+    query: str,
+    results: list[FindResult],
+    *,
+    max_age_days: int | None,
+    limit: int,
+) -> list[FindResult]:
+    if not results:
+        return []
+
+    scored: list[tuple[float, int, FindResult]] = []
+    for idx, item in enumerate(results):
+        score = _score_find_candidate(
+            query,
+            title=item.title,
+            snippet=item.why,
+            url=item.url,
+            date=item.date,
+            provider_score=item.trust,
+            max_age_days=max_age_days,
+        )
+        # Prefer known-fresh dated items when freshness requested.
+        if max_age_days is not None:
+            verdict = _is_fresh_enough(item.date, max_age_days)
+            if verdict is True:
+                score += 0.05
+            elif verdict is None:
+                score -= 0.02
+        scored.append((score, idx, item))
+
+    # Stable deterministic sort: score desc, original index asc.
+    scored.sort(key=lambda x: (-x[0], x[1]))
+
+    # Domain-diversified selection (round-robin by host) while preserving ranking.
+    by_host: dict[str, list[FindResult]] = {}
+    host_order: list[str] = []
+    for _, _, item in scored:
+        host = urlsplit(item.url).netloc.lower()
+        if host not in by_host:
+            by_host[host] = []
+            host_order.append(host)
+        by_host[host].append(item)
+
+    selected: list[FindResult] = []
+    seen: set[str] = set()
+    # First pass: one per host in ranked host order.
+    for host in host_order:
+        items = by_host[host]
+        while items and items[0].url in seen:
+            items.pop(0)
+        if not items:
+            continue
+        item = items.pop(0)
+        seen.add(item.url)
+        selected.append(item)
+        if len(selected) >= limit:
+            return selected
+
+    # Second pass: fill remaining slots by global score order.
+    for _, _, item in scored:
+        if item.url in seen:
+            continue
+        seen.add(item.url)
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+    return selected
 
 
 async def find_results(
@@ -1173,13 +1688,13 @@ async def find_results(
     settings: Settings,
     provider: SearchProvider | None,
 ) -> FindResponse:
+    max_age_days = request.freshness.max_age_days if request.freshness else None
     # Benchmark-provided test-site search takes precedence when present.
     if request.source and request.source.search_url:
         results = await _search_via_search_url(request, settings)
-        results = _apply_freshness_filter(
-            results,
-            request.freshness.max_age_days if request.freshness else None,
-        )
+        results = _apply_freshness_filter(results, max_age_days)
+        # Preserve adapter-provided order for benchmark test-site search; apply
+        # deterministic dedupe/limit only.
         return FindResponse(results=_dedupe_results(results, settings.benchmark_max_find_results))
 
     if provider is None:
@@ -1211,8 +1726,8 @@ async def find_results(
         if not results and _is_url_query(request.query):
             results = _direct_url_query_results(request.query)
 
-    results = _apply_freshness_filter(
-        results,
-        request.freshness.max_age_days if request.freshness else None,
+    results = _apply_freshness_filter(results, max_age_days)
+    results = _rank_and_diversify_results(
+        request.query, results, max_age_days=max_age_days, limit=settings.benchmark_max_find_results
     )
     return FindResponse(results=_dedupe_results(results, settings.benchmark_max_find_results))

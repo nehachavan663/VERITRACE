@@ -162,3 +162,15 @@ async def test_submit_research_marks_completed_when_verification_completes(
     assert result.verification_session_id == verification.id
     assert result.error_code is None
     assert result.error_message is None
+
+
+def test_research_query_variants_simple_question_single() -> None:
+    assert research_engine._research_query_variants("What happened?") == ["What happened?"]
+
+
+def test_research_query_variants_complex_question_bounded() -> None:
+    variants = research_engine._research_query_variants(
+        "How did inflation unemployment and interest rates change in 2024"
+    )
+    assert 1 <= len(variants) <= 2
+    assert variants[0] == "How did inflation unemployment and interest rates change in 2024"

@@ -417,3 +417,248 @@ def test_enforce_size_drops_results_then_warnings() -> None:
     trimmed = _enforce_size(content, 200)
     assert _json_size(trimmed) <= 200
     assert isinstance(trimmed["results"], list)
+
+
+def _loaded_page_with_content(
+    content: str, *, warnings: tuple[object, ...] = ()
+) -> benchmark_retrieval.LoadedPage:
+    slice_ = benchmark_retrieval.PageSlice(
+        slice_id="s-test-1",
+        kind="section",
+        title="Large section",
+        tokens=max(1, len(content) // 4),
+        content=content,
+        start=0,
+        end=len(content),
+        date="2026-01-01",
+    )
+    return benchmark_retrieval.LoadedPage(
+        normalized_url="https://example.com/large",
+        final_url="https://example.com/large",
+        title="Large",
+        date="2026-01-01",
+        content_type="text/html",
+        text=content,
+        slices=(slice_,),
+        warnings=tuple(warnings),
+    )
+
+
+def test_open_returns_content_below_legacy_char_limit_intact(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = "Short paragraph. " * 200  # < 8000 chars
+    assert len(content) < 8000
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["content"] == content
+    assert body["slice_id"] == "s-test-1"
+    assert body["kind"] == "section"
+    assert body["date"] == "2026-01-01"
+
+
+def test_open_returns_content_over_8000_chars_when_within_byte_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = "Sentence number 1. " + "A" * 12000 + " END."
+    assert len(content) > 8000
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["content"] == content
+    assert len(body["content"]) > 8000
+
+
+def test_open_preserves_unicode_content_over_8000_chars(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = "Café naïve résumé 東京 🚀\n" * 600  # unicode, >8000 chars
+    assert len(content) > 8000
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["content"] == content
+    # Ensure it's valid JSON/unicode (TestClient already parsed it).
+    assert "Café" in body["content"]
+    assert "東京" in body["content"]
+
+
+def test_open_trims_to_fit_serialized_256kb_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Well over 256 KiB of content.
+    content = ("x" * 200 + "\n") * 2000  # ~402k chars
+    assert len(content.encode("utf-8")) > 262144
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # Serialized response must fit configured limit.
+    serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(serialized) <= 262144
+    # Content should be meaningfully present (trimmed, not empty).
+    assert len(body["content"]) > 100000
+    assert body["slice_id"] == "s-test-1"
+
+
+def test_open_trims_unicode_content_safely_under_byte_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Multi-byte chars to exercise UTF-8 byte trimming.
+    content = "東京カフェ🚀" * 60000  # large multi-byte payload
+    assert len(content.encode("utf-8")) > 262144
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(serialized) <= 262144
+    # Must remain valid unicode (no broken surrogate sequences).
+    body["content"].encode("utf-8")
+    assert "東京" in body["content"]
+
+
+def test_open_respects_byte_limit_with_warnings_present(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.schemas.benchmark import BenchmarkWarning as BW
+
+    content = ("data line " * 100 + "\n") * 4000
+    warnings = (
+        BW(code="partial", detail="Some content was partially extracted."),
+        BW(code="outdated", detail="Source may be outdated."),
+    )
+
+    async def fake_load_page(*args: object, **kwargs: object) -> benchmark_retrieval.LoadedPage:
+        return _loaded_page_with_content(content, warnings=warnings)
+
+    monkeypatch.setattr(benchmark_retrieval, "_load_page", fake_load_page)
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/large",
+            "slice_id": "s-test-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    serialized = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(serialized) <= 262144
+    assert body["slice_id"] == "s-test-1"
+    assert isinstance(body["warnings"], list)
+
+
+def test_inspect_locked_page_returns_login_required_warning(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_fetch_source(url: object, settings: object, **kwargs: object) -> FetchedDocument:
+        raise FetchError(
+            SourceStatus.FAILED,
+            "access_forbidden",
+            "The website refused access to this page (HTTP 403).",
+            http_status=403,
+        )
+
+    monkeypatch.setattr(benchmark_retrieval, "fetch_source", fake_fetch_source)
+    resp = client.post(
+        "/inspect",
+        json={"contract": "agent-search/1", "url": "https://example.com/locked", "query": "q"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["outline"] == []
+    assert any(w["code"] == "login_required" for w in body["warnings"])
+    assert "403" not in json.dumps(body)
+
+
+def test_open_locked_page_returns_empty_content_with_warning(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_fetch_source(url: object, settings: object, **kwargs: object) -> FetchedDocument:
+        raise FetchError(
+            SourceStatus.FAILED,
+            "login_required",
+            "This page requires a login and cannot be read publicly.",
+            http_status=401,
+        )
+
+    monkeypatch.setattr(benchmark_retrieval, "fetch_source", fake_fetch_source)
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/locked",
+            "slice_id": "any-slice",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["slice_id"] == "any-slice"
+    assert body["content"] == ""
+    assert any(w["code"] == "login_required" for w in body["warnings"])

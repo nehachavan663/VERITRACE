@@ -121,6 +121,10 @@ def _score_passage(claim_text: str, passage: str) -> float:
     return overlap / max(1, len(c))
 
 
+def _normalize_passage_text(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
 def _pick_chunks(
     claim_text: str, source: Source, limit: int = _MAX_EVIDENCE_CHUNKS
 ) -> list[EvidenceCandidate]:
@@ -156,6 +160,35 @@ def _pick_chunks(
             )
         )
     return candidates
+
+
+def _merge_evidence_candidates(
+    by_source: list[list[EvidenceCandidate]], *, limit: int = _MAX_EVIDENCE_CHUNKS
+) -> list[EvidenceCandidate]:
+    """Balance evidence across sources and remove duplicate passages."""
+    merged: list[EvidenceCandidate] = []
+    seen: set[str] = set()
+
+    def _key(cand: EvidenceCandidate) -> str:
+        if cand.chunk and cand.chunk.id is not None:
+            return f"id:{cand.chunk.id}"
+        return f"text:{_normalize_passage_text(cand.passage_text)[:400]}"
+
+    # Round-robin across sources to preserve multi-source coverage.
+    max_len = max((len(items) for items in by_source), default=0)
+    for i in range(max_len):
+        for items in by_source:
+            if i >= len(items):
+                continue
+            cand = items[i]
+            key = _key(cand)
+            if not cand.passage_text.strip() or key in seen:
+                continue
+            seen.add(key)
+            merged.append(cand)
+            if len(merged) >= limit:
+                return merged
+    return merged
 
 
 def _quote_is_verified(quote: str, passage: str) -> bool:
@@ -495,7 +528,7 @@ async def submit_verification(
             effective_urls = []
             has_citations = False
 
-        candidates: list[EvidenceCandidate] = []
+        per_source_candidates: list[list[EvidenceCandidate]] = []
         inaccessible: list[Source] = []
         seen_norm: set[str] = set()
         for raw_url in effective_urls:
@@ -536,20 +569,12 @@ async def submit_verification(
             if source.status not in {SourceStatus.EXTRACTED, SourceStatus.PARTIALLY_EXTRACTED}:
                 inaccessible.append(source)
                 continue
-            candidates.extend(_pick_chunks(claim.text, source))
+            picked = _pick_chunks(claim.text, source)
+            if picked:
+                per_source_candidates.append(picked)
 
-        # Deduplicate by chunk id/text.
-        uniq: list[EvidenceCandidate] = []
-        seen_chunk: set[str] = set()
-        for cand in candidates:
-            key = (
-                str(cand.chunk.id) if cand.chunk else f"{cand.source_url}:{cand.passage_text[:80]}"
-            )
-            if key in seen_chunk:
-                continue
-            seen_chunk.add(key)
-            uniq.append(cand)
-        candidates = uniq[:_MAX_EVIDENCE_CHUNKS]
+        # Balance across cited sources and dedupe overlapping passages.
+        candidates = _merge_evidence_candidates(per_source_candidates, limit=_MAX_EVIDENCE_CHUNKS)
 
         verdict, conf, explanation, evidence_out = await _evaluate_claim(
             provider=verification_provider,

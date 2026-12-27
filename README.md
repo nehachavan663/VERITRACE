@@ -124,34 +124,34 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    U[User browser] --> FE[React + TypeScript + Vite]
-    FE -->|Bearer JWT + JSON| API[FastAPI /api/v1]
-    FE -->|Benchmark contract| BENCH[/agent-search/*]
+    U["User browser"] --> FE["React frontend (TypeScript + Vite)"]
+    FE -->|"Bearer JWT + JSON"| API["FastAPI API (/api/v1)"]
+    FE -->|"Benchmark contract"| BENCH["Benchmark endpoints (/agent-search/find, /inspect, /open)"]
 
-    API --> AUTH[Auth & session ownership]
-    API --> SRC[Source ingestion]
-    API --> CLAIM[Claim extraction]
-    API --> VER[Verification engine]
-    API --> RES[Research engine]
+    API --> AUTH["Authentication and ownership"]
+    API --> SRC["Source ingestion"]
+    API --> CLAIM["Claim extraction"]
+    API --> VER["Verification engine"]
+    API --> RES["Research engine"]
 
-    RES --> SEARCH[Tavily search provider]
+    RES --> SEARCH["Tavily search provider"]
     RES --> SRC
-    RES --> DRAFT[Gemini draft generation]
-    DRAFT --> GEM[Gemini provider]
+    RES --> DRAFT["Gemini draft generation"]
+    DRAFT --> GEM["Gemini provider"]
     CLAIM --> GEM
     VER --> GEM
 
-    SRC --> GUARD[URL validation + SSRF guard]
-    GUARD --> FETCH[HTTP fetch / PDF fetch]
-    FETCH --> EXT[HTML/PDF/Markdown extraction]
-    EXT --> CHUNK[Chunking]
+    SRC --> GUARD["URL safety and SSRF protection"]
+    GUARD --> FETCH["Fetching (HTTP/PDF)"]
+    FETCH --> EXT["Extraction (HTML/PDF/Markdown)"]
+    EXT --> CHUNK["Chunking"]
 
     BENCH --> SEARCH
     BENCH --> GUARD
     BENCH --> FETCH
     BENCH --> EXT
 
-    AUTH --> DB[(PostgreSQL)]
+    AUTH --> DB[("PostgreSQL")]
     SRC --> DB
     CLAIM --> DB
     VER --> DB
@@ -251,8 +251,18 @@ flowchart LR
 - `POST /agent-search/inspect` — slice outline for a URL.
 - `POST /agent-search/open` — open a slice by `slice_id`.
 
-Recent benchmark improvements:
+Recent benchmark improvements (implemented in code; no new official benchmark score claimed):
 
+- Account-specific cache isolation for benchmark page loads (account fingerprint in cache key; credentials not logged/exposed).
+- Locked/paywalled/access-forbidden pages return a safe contract-shaped response with `login_required` warning where appropriate; genuine SSRF blocks remain `blocked`.
+- Deterministic `/find` relevance ranking (query/title/snippet/URL overlap + phrase/provider/freshness signals) and conservative spam demotion (no domain blocklists).
+- Freshness filtering with explicit undated/malformed-date policy (stale valid dates excluded when `max_age_days` is set; undated/malformed kept but demoted below known-fresh dated results).
+- Bounded multi-query retrieval for complex queries (deterministic variants, no LLM expansion, merge/dedupe, domain diversification, provider limits/timeouts preserved).
+- Full-document / contiguous coverage slices so extracted content remains addressable within inspect/open limits (semantic slices preserved for navigation/ranking).
+- Stable deterministic slice IDs (content/range based); UTF-8-safe chunk boundaries.
+- Existing 256 KiB serialized `/open` response-size enforcement preserved.
+- Prompt-injection warning detection expanded (instruction/role/prompt-exfiltration/tool-manipulation patterns; raw HTML/Markdown scan plus extracted text) while keeping content as untrusted evidence.
+- Verification evidence selection balances chunks across multiple cited sources and dedupes overlapping passages; research mode uses bounded deterministic query variants for complex questions.
 - Markdown extraction support, including `.md` URLs served as `application/octet-stream` when safely decodable/readable.
 - Table slices preserve markdown table header and separator rows when available.
 - Non-table slices avoid ambiguous pipe-row formatting.
@@ -275,8 +285,11 @@ The benchmark API uses contract `agent-search/1` and the three required endpoint
 
 - URL validation/SSRF protections are applied before fetching targets.
 - Search uses the configured Tavily provider.
-- Inspect builds deterministic addressable slices and returns lightweight metadata.
-- Open returns slice content for the requested `slice_id`.
+- `/find` applies deterministic local relevance ranking, freshness handling, conservative spam demotion, and bounded multi-query diversification for complex queries (no LLM query expansion).
+- Freshness policy: when `max_age_days` is set, valid stale dates are excluded; undated/malformed dates are kept but ranked below known-fresh dated results.
+- Inspect builds deterministic addressable slices (semantic + contiguous coverage slices) and returns lightweight metadata.
+- Open returns slice content for the requested `slice_id`; large serialized responses are safely trimmed by existing 256 KiB enforcement.
+- Page cache is isolated by account fingerprint; locked/paywalled/access-forbidden pages return contract-shaped `login_required` warnings where appropriate.
 - Markdown tables keep header and separator rows when present.
 - Non-table evidence is returned as readable plain text without pipe-table formatting.
 - Approximate outline token counts are treated as estimates (organiser clarification: not grading-critical).
@@ -307,7 +320,7 @@ The benchmark API uses contract `agent-search/1` and the three required endpoint
 - Research filtering reduces obvious irrelevant/fixture sources but does not claim authority.
 
 ---
-part2 = r"""
+
 ## Implementation status
 
 | Area | Status | Notes |
@@ -320,7 +333,7 @@ part2 = r"""
 | Claim verification + reports | Fully implemented and tested | Quote validation; 4 verdicts; evidence passages. |
 | Research mode (search→draft→verify) | Implemented; external-provider dependent | Needs Tavily + Gemini keys and provider availability. |
 | History/reports/delete | Fully implemented and tested | Verification/research sessions. |
-| Benchmark `/find,/inspect,/open` | Fully implemented and tested | `agent-search/1` contract; recent markdown/table fixes. |
+| Benchmark `/find,/inspect,/open` | Fully implemented and tested | `agent-search/1` contract; Step 1 account isolation/locked-page warnings, Step 2 deterministic relevance/freshness/spam/multi-query find improvements, Step 3 full-content coverage slices + stable IDs + 256 KiB open enforcement preserved. |
 | Gemini retry/error handling | Implemented and tested | Retries transient 429/503 with bounded backoff. |
 | Source relevance filtering (P2.1) | Implemented and tested | Conservative lexical/URL-shape filtering. |
 | Provenance hints (P2.3) | Implemented and tested | Explicit attribution only; no domain authority inference. |
@@ -335,10 +348,12 @@ part2 = r"""
 
 - **Browser extension workflow:** not implemented.
 - **Embeddings/vector retrieval:** not implemented.
-- **Advanced semantic retrieval/ranking:** limited to lightweight heuristics and provider search order; not a full semantic RAG/retrieval system.
+- **Advanced semantic retrieval/ranking:** limited to lightweight deterministic heuristics (term/phrase overlap, freshness, spam penalties) and provider signals; not a full semantic RAG/retrieval system.
 - **Domain authority scoring:** not implemented; the system does not treat domain reputation as factual support.
+- **Authenticated private-page login flow:** not implemented; benchmark account context is accepted and used for cache isolation/domain restriction, but credentials are not used to perform a real login flow.
+- **Chart/image data extraction:** limited. HTML/PDF/Markdown text is extracted; chart/image visual data (pixels/SVG/canvas) is not semantically interpreted as structured chart data.
 - **Public deployment/production validation:** deployment configs exist, but no live production verification is claimed from this audit.
-- **Live provider dependence:** research/drafting/LLM verification need valid Gemini/Tavily keys and available upstream services.
+- **Live provider dependence:** research/drafting/LLM verification and benchmark search quality depend on Gemini/Tavily keys and upstream availability/quality.
 - **Model-reported confidence:** displayed as model-reported, not calibrated probability.
 - **Research source quality:** conservative filtering reduces obvious bad sources but cannot guarantee perfect relevance or authority.
 
@@ -350,7 +365,7 @@ part2 = r"""
 
 | Scope | Command | Result |
 |---|---|---|
-| Backend full tests | `cd backend && .venv/bin/pytest -q` | 383 passed, 40 skipped, 1 warning |
+| Backend full tests | `cd backend && .venv/bin/pytest -q` | 419 passed, 40 skipped, 1 warning |
 | Backend lint | `ruff check app tests` | passed |
 | Backend format | `ruff format --check app tests` | passed |
 | Backend types | `mypy app` | passed |
@@ -590,10 +605,12 @@ veritrace/
 ## Current limitations
 
 - No browser extension.
-- No embedding/vector retrieval or advanced semantic reranking.
+- No embedding/vector retrieval or advanced semantic reranking (search ranking is deterministic/heuristic).
 - No domain authority scoring (by design; not evidence).
+- No authenticated private-page login flow (benchmark account context is isolated/restricted, not used for real login).
+- Chart/image visual data extraction is limited (text extraction supported; visual chart semantics not extracted).
 - Public deployment configs exist, but production deployment was not validated in this audit.
-- Research quality depends on Tavily/Gemini availability and source quality.
+- Research/benchmark search quality depends on Tavily/Gemini availability and source quality.
 - Confidence is model-reported, not calibrated.
 - Benchmark outline token counts are approximate (not grading-critical per organiser clarification).
 

@@ -29,6 +29,29 @@ logger = get_logger(__name__)
 _MAX_SEARCH_RESULTS = 5
 _MAX_SOURCES_FOR_DRAFT = 4
 _MAX_SOURCE_EXCERPT_CHARS = 1800
+_MAX_RESEARCH_QUERY_VARIANTS = 2
+
+
+def _research_query_variants(question: str) -> list[str]:
+    base = " ".join(question.split()).strip()
+    if not base:
+        return []
+    # Preserve deterministic order.
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in "".join(ch.lower() if ch.isalnum() else " " for ch in base).split():
+        if len(raw) < 3 or raw in _QUESTION_STOPWORDS or raw in seen:
+            continue
+        seen.add(raw)
+        terms.append(raw)
+    # Keep simple queries single-pass.
+    if len(terms) < 4:
+        return [base]
+    focused = " ".join(terms[:8]).strip()
+    if not focused or focused.lower() == base.lower():
+        return [base]
+    return [base, focused][:_MAX_RESEARCH_QUERY_VARIANTS]
+
 
 RESEARCH_SYSTEM_INSTRUCTION = """You are VERITRACE research drafting engine.
 
@@ -222,24 +245,37 @@ async def _search_sources(
         raise ResearchInputError(
             "Search provider is not configured. Add TAVILY_API_KEY to enable research."
         )
-    try:
-        candidates = await search_provider.search(
-            query=question,
-            role="research",
-            max_age_days=None,
-            max_results=_MAX_SEARCH_RESULTS,
-            timeout_seconds=settings.tavily_timeout_seconds,
-        )
-    except SearchProviderError as exc:
-        logger.warning("research.search_failed", code=exc.code)
-        raise ResearchInputError(f"Web search failed: {exc.message}") from exc
-    except Exception as exc:
-        logger.warning("research.search_unexpected_error", error_type=type(exc).__name__)
-        raise ResearchInputError("Web search failed unexpectedly.") from exc
+    variants = _research_query_variants(question)
+    merged_candidates = []
+    last_error: SearchProviderError | None = None
+    successes = 0
+    for variant in variants:
+        try:
+            candidates = await search_provider.search(
+                query=variant,
+                role="research",
+                max_age_days=None,
+                max_results=_MAX_SEARCH_RESULTS,
+                timeout_seconds=settings.tavily_timeout_seconds,
+            )
+        except SearchProviderError as exc:
+            last_error = exc
+            logger.warning("research.search_variant_failed", code=exc.code)
+            continue
+        except Exception as exc:
+            logger.warning("research.search_unexpected_error", error_type=type(exc).__name__)
+            continue
+        successes += 1
+        merged_candidates.extend(candidates)
+    if successes == 0 and last_error is not None:
+        logger.warning("research.search_failed", code=last_error.code)
+        raise ResearchInputError(f"Web search failed: {last_error.message}") from last_error
+    if successes == 0:
+        raise ResearchInputError("Web search failed unexpectedly.")
 
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for cand in candidates:
+    for cand in merged_candidates:
         norm = _normalize_url(cand.url)
         if not norm or norm in seen:
             continue

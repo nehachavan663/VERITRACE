@@ -377,3 +377,100 @@ def test_rejects_non_utf8_octet_stream_md() -> None:
 
     assert caught.value.status is SourceStatus.UNSUPPORTED
     assert caught.value.code == "unsupported_content_type"
+
+
+def test_html_table_extracts_headers_rows_and_caption() -> None:
+    html = b"""
+    <html><head><title>Report</title></head>
+    <body>
+      <h1>Prices</h1>
+      <table>
+        <caption>Fruit prices</caption>
+        <thead><tr><th>Fruit</th><th>Price</th></tr></thead>
+        <tbody>
+          <tr><td>Apple</td><td>$1</td></tr>
+          <tr><td>Banana</td><td>$2</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    extracted = extract_document(
+        document(html, content_type="text/html", charset="utf-8"), make_settings()
+    )
+    assert extracted.status is SourceStatus.EXTRACTED
+    assert "Fruit prices" in extracted.text
+    assert "| Fruit | Price |" in extracted.text
+    assert "| Apple | $1 |" in extracted.text
+    assert "| Banana | $2 |" in extracted.text
+
+
+def test_html_table_without_thead_preserves_rows() -> None:
+    html = b"""
+    <html><body>
+      <table>
+        <tr><th>Name</th><th>Score</th></tr>
+        <tr><td>Alice</td><td>10</td></tr>
+        <tr><td>Bob</td><td></td></tr>
+      </table>
+    </body></html>
+    """
+    extracted = extract_document(
+        document(html, content_type="text/html", charset="utf-8"), make_settings()
+    )
+    assert "| Name | Score |" in extracted.text
+    assert "| Alice | 10 |" in extracted.text
+    assert "| Bob |" in extracted.text
+
+
+def test_html_layout_table_not_treated_as_structured_data() -> None:
+    html = b"""
+    <html><body>
+      <table>
+        <tr>
+          <td><div>Navigation menu</div></td>
+          <td><div>
+            Long prose paragraph for layout table detection test case only.
+          </div></td>
+        </tr>
+      </table>
+      <p>Real content.</p>
+    </body></html>
+    """
+    extracted = extract_document(
+        document(html, content_type="text/html", charset="utf-8"), make_settings()
+    )
+    assert "Real content" in extracted.text
+    assert "Structured table data:" not in extracted.text
+
+
+def test_malformed_html_table_does_not_crash() -> None:
+    html = (
+        b"<html><body><table><tr><th>A<th>B<tr><td>1<td>2</table><p>After table</p></body></html>"
+    )
+    extracted = extract_document(
+        document(html, content_type="text/html", charset="utf-8"), make_settings()
+    )
+    assert "After table" in extracted.text
+
+
+def test_html_chart_textual_descriptions_extracted() -> None:
+    html = b"""
+    <html><body>
+      <h2>Revenue chart</h2>
+      <figure>
+        <svg aria-label="Revenue by quarter">
+          <title>Revenue by quarter</title>
+          <desc>Q1 was 10, Q2 was 20.</desc>
+          <text>Q1</text><text>Q2</text>
+        </svg>
+        <figcaption>Quarterly revenue.</figcaption>
+      </figure>
+      <p>Chart shows growth.</p>
+    </body></html>
+    """
+    extracted = extract_document(
+        document(html, content_type="text/html", charset="utf-8"), make_settings()
+    )
+    assert "Revenue by quarter" in extracted.text
+    assert "Quarterly revenue" in extracted.text or "Chart descriptions:" in extracted.text
+    assert "Chart shows growth" in extracted.text

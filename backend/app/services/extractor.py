@@ -10,6 +10,7 @@ import io
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 import trafilatura
@@ -136,6 +137,321 @@ def _looks_like_html(body: bytes) -> bool:
     )
 
 
+def _cell_text(value: str) -> str:
+    text = " ".join(html_module.unescape(value).split())
+    return text.strip()
+
+
+def _is_layout_table(
+    rows: list[list[str]], headers: list[str], *, has_caption: bool = False
+) -> bool:
+    # Heuristic: layout tables usually have no headers, very few columns, or mostly empty.
+    if not rows:
+        return True
+    col_count = max((len(r) for r in rows), default=0)
+    if col_count == 0:
+        return True
+    non_empty = sum(1 for row in rows for cell in row if cell.strip())
+    total = sum(len(row) for row in rows)
+    if total == 0 or non_empty == 0:
+        return True
+    has_header_text = any(h.strip() for h in headers)
+    generated_headers = has_header_text and all(
+        bool(re.fullmatch(r"Column \d+", h.strip())) for h in headers if h.strip()
+    )
+    real_headers = has_header_text and not generated_headers
+    # Single-column/single-row tiny tables are often layout.
+    if col_count == 1 and len(rows) <= 2 and len(" ".join(rows[0]).split()) > 20:
+        return True
+    # No real headers/caption and few rows with prose-like cells are often layout.
+    if not real_headers and not has_caption and len(rows) <= 2:
+        longish = sum(1 for row in rows for cell in row if len(cell.split()) >= 6)
+        if longish >= 1 and col_count <= 3:
+            return True
+    # No real headers and very unstructured content with long prose blocks.
+    if not real_headers and not has_caption:
+        long_cells = sum(1 for row in rows for cell in row if len(cell) > 120)
+        if long_cells >= max(2, non_empty // 2) and col_count <= 2:
+            return True
+    return False
+
+
+def _table_to_markdown(
+    headers: list[str], rows: list[list[str]], caption: str | None, context: str | None
+) -> str:
+    width = max([len(headers)] + [len(r) for r in rows] or [0])
+    if width <= 0:
+        return ""
+    hdr = headers + [""] * (width - len(headers))
+    if not any(cell.strip() for cell in hdr):
+        hdr = [f"Column {i + 1}" for i in range(width)]
+    norm_rows = [row + [""] * (width - len(row)) for row in rows]
+    lines: list[str] = []
+    if context:
+        lines.append(f"Context: {context}")
+    if caption:
+        lines.append(f"Table: {caption}")
+    lines.append("| " + " | ".join(cell.replace("|", " ") or " " for cell in hdr) + " |")
+    lines.append("| " + " | ".join("---" for _ in hdr) + " |")
+    for row in norm_rows:
+        if not any(cell.strip() for cell in row):
+            continue
+        lines.append("| " + " | ".join(cell.replace("|", " ") or " " for cell in row) + " |")
+    return "\n".join(lines).strip()
+
+
+class _HTMLStructureParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[dict[str, object]] = []
+        self.charts: list[str] = []
+        self._table_depth = 0
+        self._in_caption = False
+        self._in_cell = False
+        self._in_svg = False
+        self._in_svg_text_tag = False
+        self._in_chart_label = False
+        self._cell_tag = ""
+        self._cell_buf: list[str] = []
+        self._caption_buf: list[str] = []
+        self._svg_buf: list[str] = []
+        self._chart_label_buf: list[str] = []
+        self._current_table: dict[str, object] | None = None
+        self._current_row: list[tuple[str, str]] = []
+        self._last_heading = ""
+        self._heading_buf: list[str] = []
+        self._in_heading = False
+        self._heading_tag = ""
+        self._nearby_chart_buf: list[str] = []
+        self._in_figcaption = False
+        self._figcaption_buf: list[str] = []
+        self._figure_has_chart = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attrs_dict = {k.lower(): (v or "") for k, v in attrs}
+        classes = attrs_dict.get("class", "").lower()
+        aria = attrs_dict.get("aria-label", "")
+        label = attrs_dict.get("aria-description", "") or attrs_dict.get("title", "")
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self._in_heading = True
+            self._heading_tag = tag
+            self._heading_buf = []
+        if tag == "table":
+            if self._table_depth == 0:
+                self._current_table = {
+                    "caption": "",
+                    "context": self._last_heading,
+                    "rows": [],  # list[list[tuple[kind,text]]]
+                }
+            self._table_depth += 1
+        if tag == "caption" and self._table_depth == 1:
+            self._in_caption = True
+            self._caption_buf = []
+        if tag in {"td", "th"} and self._table_depth == 1:
+            self._in_cell = True
+            self._cell_tag = tag
+            self._cell_buf = []
+        if tag == "br" and self._in_cell:
+            self._cell_buf.append(" ")
+        if tag == "svg":
+            self._in_svg = True
+            self._svg_buf = []
+            if aria:
+                self._svg_buf.append(aria)
+            if label:
+                self._svg_buf.append(label)
+        if self._in_svg and tag in {"title", "desc", "text"}:
+            self._in_svg_text_tag = True
+        if tag == "figcaption":
+            self._in_figcaption = True
+            self._figcaption_buf = []
+        if any(k in classes for k in ("chart", "legend", "axis", "tick", "x-axis", "y-axis")):
+            self._in_chart_label = True
+            self._chart_label_buf = []
+            if aria:
+                self._chart_label_buf.append(aria)
+        if tag == "img":
+            alt = attrs_dict.get("alt", "").strip()
+            if alt and any(
+                k in (alt.lower() + " " + classes) for k in ("chart", "graph", "plot", "diagram")
+            ):
+                self.charts.append(f"Chart image description: {alt}")
+
+    def handle_endtag(self, tag: str) -> None:
+        if (
+            tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
+            and self._in_heading
+            and tag == self._heading_tag
+        ):
+            heading = _cell_text(" ".join(self._heading_buf))
+            if heading:
+                self._last_heading = heading
+            self._in_heading = False
+            self._heading_buf = []
+        if tag == "caption" and self._in_caption:
+            if self._current_table is not None:
+                self._current_table["caption"] = _cell_text(" ".join(self._caption_buf))
+            self._in_caption = False
+        if tag in {"td", "th"} and self._in_cell and tag == self._cell_tag:
+            self._current_row.append((tag, _cell_text(" ".join(self._cell_buf))))
+            self._in_cell = False
+            self._cell_buf = []
+        if (
+            tag == "tr"
+            and self._table_depth == 1
+            and self._current_table is not None
+            and self._current_row
+        ):
+            rows = self._current_table.setdefault("rows", [])
+            assert isinstance(rows, list)
+            rows.append(list(self._current_row))
+            self._current_row = []
+        if tag == "table" and self._table_depth == 1:
+            if self._current_table is not None:
+                self.tables.append(self._current_table)
+            self._current_table = None
+            self._table_depth = 0
+            self._current_row = []
+            return
+        if tag == "table" and self._table_depth > 1:
+            self._table_depth -= 1
+        if self._in_svg and tag in {"title", "desc", "text"}:
+            self._in_svg_text_tag = False
+        if tag == "svg" and self._in_svg:
+            text = _cell_text(" ".join(self._svg_buf))
+            if text:
+                self.charts.append(f"Chart text: {text}")
+            self._in_svg = False
+            self._svg_buf = []
+        if tag == "figcaption" and self._in_figcaption:
+            text = _cell_text(" ".join(self._figcaption_buf))
+            if text:
+                # Keep as chart context when nearby chart/svg markers exist.
+                self._nearby_chart_buf.append(text)
+                self.charts.append(f"Figure caption: {text}")
+            self._in_figcaption = False
+        if self._in_chart_label and tag in {"div", "span", "p", "li", "g", "text"}:
+            text = _cell_text(" ".join(self._chart_label_buf))
+            if text:
+                self.charts.append(f"Chart label: {text}")
+            self._in_chart_label = False
+            self._chart_label_buf = []
+
+    def handle_data(self, data: str) -> None:
+        if not data:
+            return
+        if self._in_heading:
+            self._heading_buf.append(data)
+        if self._in_caption:
+            self._caption_buf.append(data)
+        if self._in_cell:
+            self._cell_buf.append(data)
+        if self._in_svg and self._in_svg_text_tag:
+            self._svg_buf.append(data)
+        if self._in_chart_label:
+            self._chart_label_buf.append(data)
+        if self._in_figcaption:
+            self._figcaption_buf.append(data)
+
+
+def _extract_structured_html_blocks(html_text: str) -> tuple[list[str], list[str]]:
+    parser = _HTMLStructureParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        # Malformed HTML should not crash extraction.
+        return [], []
+
+    table_blocks: list[str] = []
+    seen_tables: set[str] = set()
+    for table in parser.tables:
+        raw_rows = table.get("rows", [])
+        caption = str(table.get("caption") or "").strip() or None
+        context = str(table.get("context") or "").strip() or None
+        if not isinstance(raw_rows, list) or not raw_rows:
+            continue
+        rows_typed: list[list[tuple[str, str]]] = [r for r in raw_rows if isinstance(r, list)]
+        if not rows_typed:
+            continue
+        # Determine headers: first row with th cells, else first row if it looks header-like.
+        header_row: list[str] | None = None
+        body_rows: list[list[str]] = []
+        first = rows_typed[0]
+        if any(kind == "th" for kind, _ in first):
+            header_row = [text for _, text in first]
+            data_rows = rows_typed[1:]
+        else:
+            # No explicit th: if all rows are td, keep first row as columns only when short labels.
+            if len(rows_typed) > 1:
+                first_texts = [text for _, text in first]
+                looks_header = (
+                    all(len(t) <= 60 for t in first_texts)
+                    and sum(bool(t) for t in first_texts) >= 2
+                )
+                if looks_header:
+                    header_row = first_texts
+                    data_rows = rows_typed[1:]
+                else:
+                    data_rows = rows_typed
+            else:
+                data_rows = rows_typed
+        for row in data_rows:
+            body_rows.append([text for _, text in row])
+        if header_row is None:
+            width = max((len(r) for r in body_rows), default=0)
+            header_row = [f"Column {i + 1}" for i in range(width)] if width else []
+        if _is_layout_table(body_rows, header_row, has_caption=bool(caption)):
+            continue
+        block = _table_to_markdown(header_row, body_rows, caption, context)
+        if not block:
+            continue
+        key = "\n".join(line for line in block.splitlines() if not line.startswith("Context:"))
+        if key in seen_tables:
+            continue
+        seen_tables.add(key)
+        table_blocks.append(block)
+
+    # Chart blocks: keep unique, short, textual-only.
+    chart_blocks: list[str] = []
+    seen_chart: set[str] = set()
+    for item in parser.charts:
+        cleaned = _cell_text(item)
+        if not cleaned or len(cleaned) < 4:
+            continue
+        if cleaned.lower() in seen_chart:
+            continue
+        seen_chart.add(cleaned.lower())
+        chart_blocks.append(cleaned)
+    return table_blocks, chart_blocks[:40]
+
+
+def _merge_structured_html_text(main_text: str, html_text: str) -> str:
+    table_blocks, chart_blocks = _extract_structured_html_blocks(html_text)
+    extras: list[str] = []
+    if table_blocks:
+        missing_tables = []
+        for block in table_blocks:
+            # Use data row presence heuristic.
+            data_lines = [
+                ln for ln in block.splitlines() if ln.startswith("|") and not ln.startswith("| ---")
+            ]
+            data_lines = data_lines[1:] if len(data_lines) > 1 else data_lines
+            probe = " ".join(data_lines[:2])
+            if probe and probe in main_text:
+                continue
+            missing_tables.append(block)
+        if missing_tables:
+            extras.append("Structured table data:\n\n" + "\n\n".join(missing_tables))
+    if chart_blocks:
+        missing_charts = [c for c in chart_blocks if c not in main_text]
+        if missing_charts:
+            extras.append("Chart descriptions:\n\n" + "\n".join(f"- {c}" for c in missing_charts))
+    if not extras:
+        return main_text
+    return (main_text.rstrip() + "\n\n" + "\n\n".join(extras)).strip()
+
+
 def _extract_html(
     document: FetchedDocument,
     html_text: str,
@@ -161,6 +477,8 @@ def _extract_html(
         raw_text = None
 
     text = normalize_extracted_text(raw_text or "")
+    text = _merge_structured_html_text(text, html_text)
+    text = normalize_extracted_text(text)
     if not text:
         raise ExtractionError(
             SourceStatus.FAILED,
