@@ -29,7 +29,6 @@ from app.schemas.benchmark import (
     BenchmarkWarning,
     FindRequest,
     FindResponse,
-    FindResult,
     InspectRequest,
     InspectResponse,
     InspectSlice,
@@ -37,6 +36,7 @@ from app.schemas.benchmark import (
     OpenResponse,
     WarningCode,
 )
+from app.schemas.benchmark import FindResult as FindResult
 from app.services.extractor import ExtractionError, extract_document
 from app.services.fetcher import FetchError, fetch_source
 from app.services.source_url import SourceURLValidationError, normalize_source_url

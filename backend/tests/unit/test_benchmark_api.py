@@ -14,6 +14,7 @@ from app.providers.search_base import (
     SearchProviderUnavailableError,
     SearchResultCandidate,
 )
+from app.schemas.benchmark import BenchmarkWarning
 from app.services import benchmark_retrieval
 from app.services.fetcher import FetchedDocument, FetchError
 
@@ -420,7 +421,7 @@ def test_enforce_size_drops_results_then_warnings() -> None:
 
 
 def _loaded_page_with_content(
-    content: str, *, warnings: tuple[object, ...] = ()
+    content: str, *, warnings: tuple[BenchmarkWarning, ...] = ()
 ) -> benchmark_retrieval.LoadedPage:
     slice_ = benchmark_retrieval.PageSlice(
         slice_id="s-test-1",
